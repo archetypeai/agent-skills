@@ -1,0 +1,11 @@
+{
+ "endpoint": "https://platform.dev.u1.archetypeai.app",
+ "run": "2026-12-01",
+ "model": "newton-fusion:1.1-35b-a3b (bundle 20261118)",
+ "id": "ahu1_ep1",
+ "text": "The system is operating in an **anomaly** state, characterized by the exhaust fan (logic__real_value__fan_exahust_air) running at a much lower average rate of 0.08 compared to its usual 1.00, with significantly more variability (standard deviation of 0.28 versus the usual 0.00). This erratic behavior is accompanied by the fresh-air fan (logic__real_value__fan_fresh_air) also showing increased variability (standard deviation of 0.20 versus the usual 0.00). These deviations from the unit's typical 2-hour operational patterns indicate a disruption in the expected fan cycling behavior. To address this, check the physical status and control signals of the exhaust and fresh-air fans to identify the cause of the reduced duty cycle and increased instability.",
+ "usage": {
+  "prompt_tokens": 4841,
+  "completion_tokens": 171
+ }
+}
