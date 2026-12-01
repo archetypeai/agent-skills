@@ -44,8 +44,8 @@ your context: channel metadata,          ├─► POST /agents/sessions/{id}/qu
 
 > **Status:** on **Dev** (`https://platform.dev.u1.archetypeai.app`) as of 2026-12-01,
 > serving only. `GET {root}/api/agents/blueprints/interpretation-agent` answers 200 on Dev
-> and 404 on production. Verified end to end on Dev on 2026-12-01: the sample below, and
-> two quickstarts reproduced from a clean start.
+> and 404 on production. Verified end to end on Dev on 2026-12-01 with a dev-role (non-admin)
+> key: the sample below, and two quickstarts reproduced from a clean start.
 > Model `newton-fusion:1.1-35b-a3b` (bundle 20261118), tokenizer
 > `newton-omega:1.4-85m-flat-tokenizer-v7`.
 
@@ -260,6 +260,7 @@ units, none of the 29 quickstart explanations called a flagged episode normal.
 
 Dev, 2026-12-01:
 
+- **No admin role needed:** every call above works with a dev-role key.
 - **The blueprint takes no values**; `GET /agents/blueprints/interpretation-agent` shows
   its graph, `DetectionSource → InterpretationPromptGeneratorNode → InterpretationAgentNode → ModelOutputSink`,
   and settings: temperature 0, 700 completion tokens, a 55 s budget,
@@ -272,8 +273,9 @@ Dev, 2026-12-01:
   token counts.
 - **`max_new_tokens` cuts the answer mid-word**, with no flag in the reply: at 64 the
   sample's answer stops at "standard deviation of 0.2". Leave the default.
-- **Dev answers 503 "inference service unavailable" at times**, for minutes; and 429 when
-  busy. Both are worth retrying (`ia_api.ask` waits 5, 10, 20, 40, 80 s).
+- **Dev answers 503 "inference service unavailable" at times**, sometimes for longer than
+  `ia_api.ask`'s retries (5, 10, 20, 40, 80 s), and 429 when busy. The session and deployment
+  are fine: run again later. The same run with the same key answered normally an hour on.
 - **A stopped serving deployment is not restarted:** the next run makes a new deployment
   of the same package. A package can't be deleted while any deployment of it exists, so
   cleanup lists them by `package_id`.
