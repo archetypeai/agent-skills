@@ -1,0 +1,114 @@
+{
+ "sensor_metadata": {
+  "air_temperature__real_value__exahust_air_inlet": {
+   "measures": "extract air from the zone air temperature",
+   "units": "degC",
+   "description": "measured"
+  },
+  "air_temperature__real_value__supply_air_outlet": {
+   "measures": "supply air leaving the unit air temperature",
+   "units": "degC",
+   "description": "measured"
+  },
+  "air_temperature__required_value__exahust_air_inlet": {
+   "measures": "extract air from the zone air temperature",
+   "units": "degC",
+   "description": "command or set point from the unit's controller; the zone temperature set point; air_temperature__real_value__exahust_air_inlet should follow it"
+  },
+  "logic__real_value__fan_exahust_air": {
+   "measures": "exhaust fan logic",
+   "units": "0/1 (5-min average)",
+   "description": "measured"
+  },
+  "logic__real_value__fan_fresh_air": {
+   "measures": "supply (fresh-air) fan logic",
+   "units": "0/1 (5-min average)",
+   "description": "measured"
+  },
+  "logic__required_value__chiller_pump": {
+   "measures": "cooling coil pump logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller"
+  },
+  "logic__required_value__heater": {
+   "measures": "heating logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller"
+  },
+  "logic__required_value__heater_pump": {
+   "measures": "heating coil pump logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller"
+  },
+  "logic__required_value__valve_exahust_air_outlet": {
+   "measures": "exhaust-air damper logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller; 1 = open; the fans run only with the dampers open"
+  },
+  "logic__required_value__valve_outdoor_air": {
+   "measures": "outdoor-air damper logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller; 1 = open; the fans run only with the dampers open"
+  },
+  "signal__required_value__chiller_valve": {
+   "measures": "cooling coil valve signal",
+   "units": "%",
+   "description": "command or set point from the unit's controller; water_temperature__real_value__chiller_behind falls as it opens"
+  },
+  "signal__required_value__fan_exahust_air": {
+   "measures": "exhaust fan signal",
+   "units": "%",
+   "description": "command or set point from the unit's controller; logic__real_value__fan_exahust_air (whether the fan runs) should follow it"
+  },
+  "signal__required_value__fan_fresh_air": {
+   "measures": "supply (fresh-air) fan signal",
+   "units": "%",
+   "description": "command or set point from the unit's controller; logic__real_value__fan_fresh_air (whether the fan runs) should follow it"
+  },
+  "signal__required_value__heat_recovery_bypass": {
+   "measures": "heat-recovery bypass damper signal",
+   "units": "%",
+   "description": "command or set point from the unit's controller"
+  },
+  "signal__required_value__heater_valve": {
+   "measures": "heating coil valve signal",
+   "units": "%",
+   "description": "command or set point from the unit's controller; water_temperature__real_value__heater_behind and the supply air temperature rise as it opens"
+  },
+  "water_temperature__real_value__chiller_behind": {
+   "measures": "cooling coil, water leaving the coil water temperature",
+   "units": "degC",
+   "description": "measured"
+  },
+  "water_temperature__real_value__heater_before": {
+   "measures": "heating plant supply water water temperature",
+   "units": "degC",
+   "description": "measured"
+  },
+  "water_temperature__real_value__heater_behind": {
+   "measures": "heating coil, water leaving the coil water temperature",
+   "units": "degC",
+   "description": "measured"
+  },
+  "logic__required_value__chiller": {
+   "measures": "cooling logic",
+   "units": "0/1 (5-min average)",
+   "description": "command or set point from the unit's controller"
+  },
+  "water_temperature__required_value__heater": {
+   "measures": "heating water temperature",
+   "units": "degC",
+   "description": "command or set point from the unit's controller"
+  }
+ },
+ "state_definitions": {
+  "anomaly": {
+   "label": "anomaly",
+   "definition": "A 2-hour stretch the anomaly detector found unlike most of this unit's operation over six months. Against the unit's usual 2 hours: logic__real_value__fan_exahust_air averages 0.08 0/1 here against a usual 1.00 (much lower); logic__real_value__fan_exahust_air swings with a standard deviation of 0.28 0/1 here against a usual 0.00 (much more); logic__real_value__fan_fresh_air swings with a standard deviation of 0.20 0/1 here against a usual 0.00 (somewhat more)."
+  },
+  "normal": {
+   "label": "normal",
+   "definition": "The unit running under its own control, as it usually does over these six months: fans run with their commands, coil water temperatures follow their valves, and the zone temperature follows its set point."
+  }
+ }
+}
