@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Path 2, step 3: deliver the promoted blueprint in batch, one session per delivery file.
+"""Path 2, step 4: deliver the tested blueprint in batch, one session per delivery file.
 
 POST /agents/packages packages the promoted blueprint (its encoder and fitted detector
 resolved once); POST /agents/deployments deploys it as `batch`; then POST /agents/sessions
@@ -262,7 +262,9 @@ def main(argv=None):
                 return None
 
     jobs, split, planned = [], {}, set()            # split: a file's output -> [((first, end), the run's output)]
-    for f in m["delivery"]:
+    stepped = os.path.exists(os.path.join(a.out, "operating_point_state.json"))
+    files = [f for f in m["delivery"] if not (stepped and f.get("calibration"))]   # step 2 ran the calibration file
+    for f in files:
         src = os.path.join(a.roles, f["file"])
         dst = os.path.join(out_dir, os.path.basename(f["file"]))
         if os.path.exists(dst):
@@ -297,11 +299,11 @@ def main(argv=None):
     for dst, parts in split.items():
         if all(os.path.exists(p) for _, p in parts):
             join(parts, dst, window, step)
-    done = sum(os.path.exists(os.path.join(out_dir, os.path.basename(f["file"]))) for f in m["delivery"])
-    log(f"{done} of {len(m['delivery'])} delivery files have complete outputs in {out_dir}")
-    if done == len(m["delivery"]):
+    done = sum(os.path.exists(os.path.join(out_dir, os.path.basename(f["file"]))) for f in files)
+    log(f"{done} of {len(files)} delivery files have complete outputs in {out_dir}")
+    if done == len(files):
         print(f"\nnext: python score.py --roles {a.roles} --out {a.out}")
-    return 0 if done == len(m["delivery"]) else 1
+    return 0 if done == len(files) else 1
 
 
 if __name__ == "__main__":

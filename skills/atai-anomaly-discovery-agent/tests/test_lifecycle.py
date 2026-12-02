@@ -16,6 +16,7 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references", "ad_lifecycle"))
 import atai_http  # noqa: E402
 import deliver  # noqa: E402
+import operating_point  # noqa: E402
 import optimize  # noqa: E402
 import promote_and_test  # noqa: E402
 import score  # noqa: E402
@@ -339,6 +340,77 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(cleanup.targets([], lambda p: [], lambda d: []), [])
         self.assertEqual(cleanup.targets([("serving", "pkg_s")], lambda p: [], lambda d: []),
                          [("serving", "packages", "pkg_s")])
+
+
+class OperatingPoint(unittest.TestCase):
+    """Step 2: a false-alarm budget on known-normal data becomes the threshold."""
+
+    @staticmethod
+    def windows(scores, recording="r", piece=None):
+        n = len(scores)
+        return pd.DataFrame({"ms": np.arange(n) * 60_000, "anomaly_score": scores, "label": "normal",
+                             "recording": recording, "piece": piece if piece is not None else [0] * n})
+
+    def test_an_alarm_is_counted_once_and_never_across_a_gap(self):
+        w = self.windows([3, 3, 3, 3, 1, 3, 3, 3], piece=[0, 0, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(operating_point.alarms(w, 2.0, 3), 1)    # rows 0-3 ring once; 5-7 span a gap
+        self.assertEqual(operating_point.alarms(w, 2.0, 2), 2)    # 0-3, then 6-7
+
+    def test_the_scan_stops_at_the_first_threshold_over_budget(self):
+        # Far enough down, the runs merge into one long alarm, which counts once: at 1.0 every
+        # window but the ends is over it, 1 alarm, within a budget of 1. The walk down from the
+        # top stops at 1.5 (3 alarms) and keeps 5.0, never reaching that hole.
+        w = self.windows([1.0, 5, 1.5, 5, 1.5, 5, 1.0])
+        self.assertEqual(operating_point.alarms(w, 1.0, 1), 1)
+        self.assertEqual(operating_point.alarms(w, 1.5, 1), 3)
+        week_ms = 7 * operating_point.DAY_MS / len(w)                 # the 7 windows span a week
+        thr, allowed, days = operating_point.lowest_threshold(w, 1, 1, week_ms, "week")
+        self.assertEqual((thr, allowed), (5.0, 1))
+        self.assertAlmostEqual(days, 7)
+
+    def test_a_budget_a_day_or_a_week(self):
+        w = self.windows(np.linspace(1, 2, 140))                      # 140 windows of 6 h: 35 days
+        step = 6 * 3_600_000
+        self.assertEqual(operating_point.lowest_threshold(w, 1, 3, step, "week")[1], 5)
+        self.assertEqual(operating_point.lowest_threshold(w, 0.5, 3, step, "day")[1], 17)
+        self.assertEqual(operating_point.lowest_threshold(w, 0.1, 3, step, "week")[1], 0)   # rings none
+
+    def test_score_uses_the_agents_threshold_and_checks_the_budget(self):
+        d = tempfile.mkdtemp()
+        roles, out = os.path.join(d, "roles"), os.path.join(d, "out")
+        os.makedirs(os.path.join(roles, "labels"))
+        os.makedirs(os.path.join(out, "delivery"))
+        ts = np.arange(40) * 3600.0                                    # one-hour samples: 40 windows, 1.7 days
+        pd.DataFrame({"timestamp": ts, "label": "normal", "recording": "n", "type": ""}).to_csv(
+            os.path.join(roles, "labels", "d.csv"), index=False)
+        scores = np.ones(40)
+        scores[10:13] = 3.0                                            # one false alarm of 3 in a row
+        pd.DataFrame({"finish_timestamp": ts, "invalid": "false", "anomaly_score": scores}).to_csv(
+            os.path.join(out, "delivery", "d.csv"), index=False)
+        json.dump({"contract": "ad-role-files/v1", "step_ms": 3_600_000, "delivery": [
+            {"file": "delivery/d.csv", "labels": "labels/d.csv"},
+            {"file": "delivery/calibration.csv", "labels": "labels/c.csv", "calibration": True}]},   # not delivered
+            open(os.path.join(roles, "manifest.json"), "w"))
+        def run(step_size):
+            json.dump({"blueprint": {"values": {"threshold": 2.0, "step_size": step_size}}},
+                      open(os.path.join(out, "test_state.json"), "w"))
+            with mock.patch("builtins.print") as p:
+                score.main(["--roles", roles, "--out", out])
+            return "\n".join(" ".join(map(str, c.args)) for c in p.call_args_list)
+        # days come from the window stride, step_size samples of the manifest's step_ms each
+        json.dump({"blueprint": {"id": "blp_op"}, "threshold": 2.0, "sustain": 3, "budget": 1,
+                   "budget_unit": "day"}, open(os.path.join(out, "operating_point_state.json"), "w"))
+        self.assertIn("1 false alarm(s) in 3.3 days of normal running", run(2))
+        json.dump({"blueprint": {"values": {"threshold": 2.0, "step_size": 1}}}, open(os.path.join(out, "test_state.json"), "w"))
+        for budget, word in ((1, "held"), (0.25, "NOT held")):
+            json.dump({"blueprint": {"id": "blp_op"}, "threshold": 2.0, "sustain": 3, "budget": budget,
+                       "budget_unit": "day"}, open(os.path.join(out, "operating_point_state.json"), "w"))
+            with mock.patch("builtins.print") as p:
+                score.main(["--roles", roles, "--out", out])
+            text = "\n".join(" ".join(map(str, c.args)) for c in p.call_args_list)
+            self.assertIn("the agent's own threshold: threshold 2.000, 3 windows in a row", text)
+            self.assertIn(f"1 false alarm(s) in 1.7 days of normal running = 0.60 a day, against {budget:g} a day", text)
+            self.assertTrue(text.rstrip().endswith(word) or f": {word}" in text)
 
 
 class Promote(unittest.TestCase):
