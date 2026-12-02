@@ -130,22 +130,25 @@ Nemotron output is a suggestion; treat it as untrusted input.
 
 ## Worked example — bearing sample
 
-[`explain_knn.py`](references/explain_knn.py) runs the whole pattern on the bundled NASA IMS bearing data: a 14-window KNN library (one Omega session at `window_size` 256, one query per window), two held-out windows, and a brief for the degraded one. Measured on staging (2026-12-01, Omega 1.5 and `nemotron-3.5-super-vl-120b-a12b`; ~7 s end to end, the same verdicts in two runs):
+[`explain_knn.py`](references/explain_knn.py) runs the whole pattern on the bundled NASA IMS bearing data: a 14-window KNN library (one Omega session at `window_size` 256, one query per window), two held-out windows, and a brief for the degraded one. Measured on production (2026-12-02, Omega 1.5 and `nemotron-3.5-super-vl-120b-a12b`; ~7 s end to end, the same verdicts in two runs and on staging):
 
 ```
 window rows 0–255: healthy  votes={'healthy': 2, 'degraded': 1}
   healthy — no brief requested
 
 window rows 256–511: degraded  votes={'healthy': 1, 'degraded': 2}
-  Nemotron brief (1.4 s):
+  Nemotron brief (2.2 s):
   {
-    "observation": "Bearing 1 RMS rose from 0.074 to 0.134 g while crest factor fell from 4.88 to 3.51; other bearings show smaller RMS increases and lower crest factors.",
-    "likely_cause": "Consistent with developing bearing wear raising broadband vibration and reducing impulsive impacts, most severe on bearing 1.",
-    "checks": ["Inspect bearing 1 time waveform and spectrum for bearing defect frequencies", "Compare temperature and lubrication condition across all four bearings"]
+    "observation": "Bearing 1 RMS rose 0.074 to 0.134 g (+81%) while crest factor fell 4.88 to 3.51; other bearings show smaller RMS increases.",
+    "likely_cause": "Consistent with early bearing-1 degradation raising broadband vibration and reducing impulsive peaks relative to RMS.",
+    "checks": [
+      "Inspect bearing 1 time waveform and spectrum for repeating impacts",
+      "Compare bearing 1 RMS trend against bearings 2-4 over time"
+    ]
   }
 ```
 
-Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked it from the statistics alone. The wording still varies between runs: a second run called the wear "distributed" across all bearings. That is why the cause is framed as a hypothesis and the numbers are shown next to it. The earlier default model said "impulsiveness" here although the crest factor *fell*; check a new model's briefs against the numbers before switching.
+Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked it from the statistics alone. The wording still varies between runs: a second run added a third check (sensor coupling on channel 1), and an earlier staging run called the wear "distributed" across all bearings. That is why the cause is framed as a hypothesis and the numbers are shown next to it. The earlier default model said "impulsiveness" here although the crest factor *fell*; check a new model's briefs against the numbers before switching.
 
 ## Worked demos
 
