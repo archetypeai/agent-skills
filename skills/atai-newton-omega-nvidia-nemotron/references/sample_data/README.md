@@ -2,7 +2,7 @@
 
 A small subset of the **NASA IMS Bearing Dataset** (Set 2: 4 accelerometer
 channels from a bearing run-to-failure experiment), the same data the
-[`atai-newton-omega-model`](../../../atai-newton-omega-model/) skill ships.
+[`atai-newton-omega-inference-api`](../../../atai-newton-omega-inference-api/) skill uses.
 
 | File | Rows | Role |
 |------|-----:|------|

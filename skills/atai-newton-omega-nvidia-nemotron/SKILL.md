@@ -53,7 +53,7 @@ POST {API_BASE}/inference/sessions/{id}/cancel    when done
 `OmegaSession` in [`_common.py`](references/_common.py) wraps this: it opens the session, reopens it on HTTP 409 `session_not_running`, and cancels it on exit. Everything else about the call — window length, the shared scaler, the 2 MiB request cap, session limits — is in [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
 
 - **Accounts:** the free trial (`try.archetypeai.app`) doesn't serve `omega-embedding`; you need a production account.
-- **Omega 1.4 on the Direct Query API** (`OmegaEncoder::omega_embeddings_1_4`, one `/api/lens/query` per channel) still works with the Nemotron half unchanged: swap the Omega calls for the ones in [`atai-newton-omega-model`](../atai-newton-omega-model/SKILL.md). The two versions' embeddings aren't comparable, so rebuild the n-shot library when you switch. Nemotron never sees embeddings, so its prompts and validation don't change.
+- **Coming from an Omega 1.4 pipeline?** Rebuild the n-shot library with Omega 1.5 — the two versions' embeddings aren't comparable. The Nemotron side carries over unchanged, since Nemotron never sees embeddings.
 
 ## The split: what Nemotron sees
 
@@ -149,7 +149,7 @@ Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked i
 
 ## Worked demos
 
-Two full apps built with this skill. Start from the key files — they're short and self-contained. Both still run their Omega side on Omega 1.4 and the Direct Query API; their Nemotron side is exactly this skill's.
+Two full apps built with this skill's Nemotron side. Start from the key files — they're short and self-contained. Their Omega side predates the Inference API, so for a new app take the Omega side from the Inference API versions of the same demos — [wind turbine](https://github.com/archetypeai/archetypeai-wind-turbine-demo-inference-api) and [SWaT](https://github.com/archetypeai/archetypeai-swat-demo-inference-api) (one Omega 1.5 session, all channels per query) — and the Nemotron side from the files below.
 
 | Demo | Omega side | Nemotron side | Key files |
 |---|---|---|---|
