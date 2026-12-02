@@ -42,13 +42,10 @@ your context: channel metadata,          ├─► POST /agents/sessions/{id}/qu
   state definitions, a normal reference ─┘        (serving deployment)            measure window vs reference
 ```
 
-> **Status:** on **production** (`https://platform.u1.archetypeai.app`), **Staging**
-> (`https://platform.stage.u1.archetypeai.app`) and **Dev** (`https://platform.dev.u1.archetypeai.app`)
-> as of 2026-12-01, serving only. Check with `GET {root}/api/agents/blueprints/interpretation-agent`
-> (200, `is_canonical: true`). Verified end to end on 2026-12-01: on Dev with a dev-role
-> (non-admin) key (the sample below, and two quickstarts reproduced from a clean start), on
-> Staging and on production (the sample, word for word the same answer). Model `newton-fusion:1.1-35b-a3b` (bundle
-> 20261118 on Dev), tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
+> **Status:** on production (`https://platform.u1.archetypeai.app`), serving only. Check with
+> `GET {root}/api/agents/blueprints/interpretation-agent` (200, `is_canonical: true`). Verified
+> end to end on production on 2026-12-01: the sample below, and both quickstarts from a clean
+> start. Model `newton-fusion:1.1-35b-a3b`, tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
 
 ## When to Apply
 
@@ -168,14 +165,14 @@ in `out/interpret_state.json`), opens a session, sends each request file in turn
 run). A rerun after a stop makes a new deployment of the same package; `cleanup.py` removes
 them all.
 
-**Expect, on the sample** (Dev, 2026-12-01; a few minutes of deployment, then ~2 s):
+**Expect, on the sample** (production, 2026-12-01; a few minutes of deployment, then ~3 s):
 
 ```
     package    pkg_…: ready
     deployment dpl_…: deploying
     deployment dpl_…: ready
     session    ses_…: running
-  ahu1_ep1                       2.4 s  4841 prompt tokens
+  ahu1_ep1                       2.8 s  4841 prompt tokens
 stopped deployment dpl_… (--keep leaves it up)
 ```
 
@@ -240,9 +237,8 @@ quickstart does.
 
 ## Known failure modes
 
-From a [repro set](https://github.com/archetypeai/interpretation-agent-repro) of 21 requests
-on Dev (bundle 20261118), reported to the model team. Read the answers; don't pipe them
-straight to an operator.
+Measured on 21 requests built to probe the agent. Read the answers; don't pipe them straight
+to an operator.
 
 | behaviour | when |
 |---|---|
@@ -251,7 +247,7 @@ straight to an operator.
 | **Invents a baseline** when no reference is given | the same |
 | **Confirms the predicted state against its own evidence** (quotes the window matching the healthy reference, then concludes the fault) | the reference contradicts the predicted state |
 | **Calls a detected fault normal** | the signature sits in one channel among 24–33 and the answer reads others (a command the controller moved to hide a fault; a sensor far off its set point) |
-| **Names the right figures under the wrong label** ("the healthy filter restriction example") | fixed in the 20261120 bundle; Dev, Staging and production still answered this way on 2026-12-01 |
+| **Names the right figures under the wrong label** ("the healthy filter restriction example") | references for both the normal state and the predicted fault state; production still answered this way on 2026-12-01 |
 | **Explains the signature, not always the cause**: a supply-air sensor spoofed to 150 °C is read correctly, then blamed on the cooling loop | the cause isn't visible in the data |
 
 With command/response metadata, contributing channels and definitions in the channels'
@@ -259,28 +255,23 @@ units, none of the 29 quickstart explanations called a flagged episode normal.
 
 ## Verified platform behaviour
 
-Dev, 2026-12-01 (Staging and production the same where checked):
+Production, 2026-12-01:
 
-- **Staging and production give the same answers as Dev**, word for word and token for token,
-  on the sample and on the repro's `fcu_filter_restriction`. Production's blueprint has the
-  same graph, model and settings, refuses an unknown field with a 400 and cuts at
-  `max_new_tokens` the same way.
-- **No admin role needed:** every call above works with a dev-role key.
+- **No admin role needed:** every call in this skill works with a developer-role key.
 - **The blueprint takes no values**; `GET /agents/blueprints/interpretation-agent` shows
   its graph, `DetectionSource → InterpretationPromptGeneratorNode → InterpretationAgentNode → ModelOutputSink`,
   and settings: temperature 0, 700 completion tokens, a 55 s budget,
   8 concurrent requests.
 - **A serving deployment takes a few minutes** to reach `ready` (the models load); a session
   is `running` in seconds after.
-- **Latency follows the tool loop:** 2–3 s and ~5k prompt tokens for a 24-row, 20-channel
-  window with its definition spelled out; 3–6 s and 6k–20k tokens for 360 rows × 7 channels.
+- **Latency follows the tool loop:** 2.5–4 s and ~5k prompt tokens for a 24-row, 20-channel
+  window with its definition spelled out; 3–10 s and 10k–25k tokens for 360 rows × 7 channels.
 - **Answers are deterministic:** reruns, a new deployment, a new project: the same text and
   token counts.
 - **`max_new_tokens` cuts the answer mid-word**, with no flag in the reply: at 64 the
   sample's answer stops at "standard deviation of 0.2". Leave the default.
-- **Dev answers 503 "inference service unavailable" at times**, sometimes for longer than
-  `ia_api.ask`'s retries (5, 10, 20, 40, 80 s), and 429 when busy. The session and deployment
-  are fine: run again later. The same run with the same key answered normally an hour on.
+- **A busy (429) or not-ready (503) answer is retried** by `ia_api.ask` (after 5, 10, 20, 40
+  and 80 s). If it still fails, the session and deployment are fine: run again later.
 - **A stopped serving deployment is not restarted:** the next run makes a new deployment
   of the same package. A package can't be deleted while any deployment of it exists, so
   cleanup lists them by `package_id`.
