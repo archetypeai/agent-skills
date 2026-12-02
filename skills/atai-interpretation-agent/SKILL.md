@@ -42,12 +42,12 @@ your context: channel metadata,          ├─► POST /agents/sessions/{id}/qu
   state definitions, a normal reference ─┘        (serving deployment)            measure window vs reference
 ```
 
-> **Status:** on **Dev** (`https://platform.dev.u1.archetypeai.app`) and **Staging**
-> (`https://platform.stage.u1.archetypeai.app`) as of 2026-12-01, serving only.
-> `GET {root}/api/agents/blueprints/interpretation-agent` answers 200 there and 404 on
-> production. Verified end to end on 2026-12-01: on Dev with a dev-role (non-admin) key (the
-> sample below, and two quickstarts reproduced from a clean start), and on Staging (the
-> sample, word for word the same answer). Model `newton-fusion:1.1-35b-a3b` (bundle
+> **Status:** on **production** (`https://platform.u1.archetypeai.app`), **Staging**
+> (`https://platform.stage.u1.archetypeai.app`) and **Dev** (`https://platform.dev.u1.archetypeai.app`)
+> as of 2026-12-01, serving only. Check with `GET {root}/api/agents/blueprints/interpretation-agent`
+> (200, `is_canonical: true`). Verified end to end on 2026-12-01: on Dev with a dev-role
+> (non-admin) key (the sample below, and two quickstarts reproduced from a clean start), on
+> Staging and on production (the sample, word for word the same answer). Model `newton-fusion:1.1-35b-a3b` (bundle
 > 20261118 on Dev), tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
 
 ## When to Apply
@@ -149,7 +149,7 @@ grow with the number of tool calls. No tool calls or tool results are returned.
 ```sh
 cd references
 pip install -r requirements.txt                 # pandas; the API calls use the standard library
-cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT (Dev or Staging)
+cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
 python build_request.py --window sample_data/ahu1_window.csv \
     --reference normal=sample_data/ahu1_reference.csv --context sample_data/ahu1_context.json \
     --state anomaly --contributing logic__real_value__fan_exahust_air,logic__real_value__fan_fresh_air \
@@ -251,7 +251,7 @@ straight to an operator.
 | **Invents a baseline** when no reference is given | the same |
 | **Confirms the predicted state against its own evidence** (quotes the window matching the healthy reference, then concludes the fault) | the reference contradicts the predicted state |
 | **Calls a detected fault normal** | the signature sits in one channel among 24–33 and the answer reads others (a command the controller moved to hide a fault; a sensor far off its set point) |
-| **Names the right figures under the wrong label** ("the healthy filter restriction example") | fixed in the 20261120 bundle; Dev and Staging still answered this way on 2026-12-01 |
+| **Names the right figures under the wrong label** ("the healthy filter restriction example") | fixed in the 20261120 bundle; Dev, Staging and production still answered this way on 2026-12-01 |
 | **Explains the signature, not always the cause**: a supply-air sensor spoofed to 150 °C is read correctly, then blamed on the cooling loop | the cause isn't visible in the data |
 
 With command/response metadata, contributing channels and definitions in the channels'
@@ -259,10 +259,12 @@ units, none of the 29 quickstart explanations called a flagged episode normal.
 
 ## Verified platform behaviour
 
-Dev, 2026-12-01 (Staging the same where checked):
+Dev, 2026-12-01 (Staging and production the same where checked):
 
-- **Staging gives the same answers as Dev**, word for word and token for token, on the sample
-  and on the repro's `fcu_filter_restriction`.
+- **Staging and production give the same answers as Dev**, word for word and token for token,
+  on the sample and on the repro's `fcu_filter_restriction`. Production's blueprint has the
+  same graph, model and settings, refuses an unknown field with a 400 and cuts at
+  `max_new_tokens` the same way.
 - **No admin role needed:** every call above works with a dev-role key.
 - **The blueprint takes no values**; `GET /agents/blueprints/interpretation-agent` shows
   its graph, `DetectionSource → InterpretationPromptGeneratorNode → InterpretationAgentNode → ModelOutputSink`,
@@ -302,7 +304,7 @@ reported to the user, not followed.
 skills/atai-interpretation-agent/
 ├── SKILL.md
 ├── references/
-│   ├── .env.example         ATAI_API_KEY, ATAI_API_ENDPOINT (Dev or Staging)
+│   ├── .env.example         ATAI_API_KEY, ATAI_API_ENDPOINT
 │   ├── requirements.txt     pandas
 │   ├── ia_api.py            the Lifecycle 2.0 calls and the query, standard library only
 │   ├── build_request.py     CSVs + a context file → one request, checked against the platform's rules
