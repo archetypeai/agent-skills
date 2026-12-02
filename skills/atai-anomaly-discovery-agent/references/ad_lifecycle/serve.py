@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Path 2, step 5: serve the promoted detector over /query, checked against the delivery.
+"""Path 2, step 6: serve the tested detector over /query, checked against the delivery.
 
 deliver.py runs the detector in batch: upload a file, run a session, download the output.
 Agent serving keeps an agent loaded and answers a window of samples in one round trip,
@@ -19,7 +19,7 @@ recordings that way and checks every answer against deliver.py's batch output:
      invalid as batch marks it;
   4. every answer against batch: `predicted_label`, and `anomaly_score` to within 1e-4
      relative (float32 noise is ~2e-5), plus each recording's first sustained alarm
-     (3 consecutive anomaly windows), served and batch;
+     (step 2's windows in a row, 3 by default, all anomaly), served and batch;
   5. the session cancelled, the deployment stopped, and the session, deployment and package
      deleted, however it ends (Ctrl-C, SIGTERM, SIGHUP included). Their ids stay in <out>/serve_state.json until then, so
      cleanup.py finds them after a kill -9.
@@ -149,6 +149,9 @@ def main(argv=None):
     check_auth(log)
     m = load_manifest(a.roles)
     test = json.load(open(os.path.join(a.out, "test_state.json")))
+    global SUSTAIN
+    op_file = os.path.join(a.out, "operating_point_state.json")     # step 2's windows in a row, if it ran
+    SUSTAIN = int(json.load(open(op_file)).get("sustain", SUSTAIN)) if os.path.exists(op_file) else SUSTAIN
     if not same_deployment(test):
         sys.exit(f"the blueprint in {a.out}/test_state.json is on {test['endpoint']}, a different deployment from {root()}")
     bp = test["blueprint"]

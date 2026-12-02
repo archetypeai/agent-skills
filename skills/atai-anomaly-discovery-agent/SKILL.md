@@ -8,7 +8,8 @@ description: >
   batch, run a session, download a per-window anomaly score and embeddings. Path 2 — build a detector on YOUR OWN data: from role files (a
   normal-only library, validation and test with labelled incidents, a delivery)
   fit and score settings with the Optimizations API in a project, promote the
-  best trial to a blueprint, test it once with the Evals API, package it, deploy
+  best trial, set its threshold for a false-alarm budget (N false alarms a week or
+  a day) on known-normal data, test it once with the Evals API, package it, deploy
   it in batch and run a session per delivery file, score detection, delay and
   false alarms, then deploy it for serving and query a session a window at a
   time, checked against the delivery. Use when the user wants to flag "this no
@@ -92,7 +93,7 @@ inputs abort and why only one feature mode is reachable.
 | APIs | files, **projects**, **packages**, **deployments**, **sessions** | files, **projects**, **Optimizations**, **promote**, **Evals**, **packages**, **deployments**, **sessions** |
 | scripts | [`references/run_ad_agent.py`](references/run_ad_agent.py), stdlib only, on Path 2's HTTP helper | [`references/ad_lifecycle/`](references/ad_lifecycle/), a small stdlib HTTP helper (the client doesn't cover Optimizations / Evals / promote yet) |
 | time | ~30 s–1 min on a clear queue | ~30 min on the sample; longer with the dataset and the platform's load |
-| status | **verified on production, 2026-11-12** (on packages, deployments and sessions; first on dev, 2026-11-04) | **on projects, packages, deployments and sessions: verified on production, 2026-11-12** (first on dev, 2026-10-30) |
+| status | **verified on production, 2026-11-12** (on packages, deployments and sessions; first on dev, 2026-11-04) | **on projects, packages, deployments and sessions: verified on production, 2026-12-02** (steps 1–5; first on dev, 2026-10-30) |
 
 The demo detector encodes one bearing's notion of normal, so running your own
 asset through it is a transfer test, not a deployment: for your own asset, take Path 2.
@@ -310,9 +311,17 @@ Two consequences for anyone reading the output:
   so a run labels at its blueprint's threshold: relabel from the score client-side
   (`run_ad_agent.py --threshold`, Path 2's `score.py`), or pin another threshold in an
   optimization and promote it (the IMS example used one detector at 1.979 per
-  installation where it was trained at 1.568). Choose it on held-out normal data,
-  e.g. a target false-alarm rate, and report it with the results; Path 2's scorer
-  reports at the trial's threshold and at a 1% false-alarm one.
+  installation where it was trained at 1.568). Nothing cheaper changes it: a copy, a
+  batch session and a serving session all refuse a new `threshold` for a blueprint with a
+  fitted detector. Choose it on held-out normal data **for a false-alarm budget**, in
+  alarms a week or a day, with the number of anomaly windows in a row that makes an alarm:
+  Path 2's step 2 does this, and its pitfalls (leave margin) apply to any data.
+- **Before lowering the threshold to catch a missed failure, look at that failure's AUROC.**
+  Near 0.5, the detector doesn't separate it from normal, and no threshold catches it: a
+  lower one only adds false alarms. That calls for other features, channels or a window, at
+  Optimize. On TEP, IDV 3, 9 and 15 sit at 0.48–0.50 at every threshold.
+- **`contamination` is not a setting of the `ad` blueprint** (production, 2026-12-02): its
+  values don't include it, so the threshold is the sensitivity setting you have.
 
 LOF suits this problem because it assumes nothing about the shape of normal — no
 Gaussian, no single cluster — and needs no anomalies to fit.
@@ -512,25 +521,26 @@ clear queue, and minutes when workers are contended. The runner self-scores agai
 # Path 2 — Build an AD agent on your own data
 
 > **Status: on projects, packages, deployments and sessions, verified end to end on
-> production (2026-11-12, Steps 1–6 with a member key in a new project: the numbers below).**
+> production with a member (developer) key: Steps 1–5 on 2026-12-02, with step 2's operating
+> point; Steps 6–7 on 2026-11-12, at the trial's threshold.**
 > Production no longer serves bundles and agent instances. To check another deployment:
 > `GET /agents/sessions?limit=1` answers 200, not 404. Built on the Tennessee Eastman Process:
 > [anomaly-discovery-agent-example-tep-quickstart](https://github.com/archetypeai/anomaly-discovery-agent-example-tep-quickstart)
-> (the whole lifecycle in about 30 minutes, reproduced exactly by a second run from
-> scratch). The scripts use a small stdlib HTTP helper
+> (the whole lifecycle in about 35 minutes, reproduced exactly by independent runs on
+> production and on the free trial). The scripts use a small stdlib HTTP helper
 > ([`atai_http.py`](references/ad_lifecycle/atai_http.py), shared with the OSM skill's
 > Path 2, and with Path 1) because no published client covers these APIs yet.
 
 ```
-role files ──► 1 Optimize ──► 2 promote ──► 2 test once (Evals) ──► 3 deliver ──────────────────► 4 score
-  (prep skill)   the project's   best trial     one-shot, with           package → batch deployment    detection, delay,
-                 copy of `ad`:   → blueprint    predictions checked      → a session per file          false alarms
-                 fit on normal,  (in the
-                 score on        project)                          └──► 5 serve: serving deployment
-                 validation                                              → a session, a window per
-                                                                           /query, checked against step 3
-                                                                    └──► 6 library view: the fit's windows
-                                                                         embedded again, for a live app
+role files ──► 1 Optimize ──► 2 operating point ──────► 3 test once (Evals) ──► 4 deliver ──────────────► 5 score
+  (prep skill)   the project's   promote the best trial,   one-shot, at that       package → batch           detection, delay,
+                 copy of `ad`:   score known-normal data,  threshold, with         deployment → a            false alarms, and
+                 fit on normal,  threshold for a false-    predictions checked     session per file          the budget: held?
+                 score on        alarm budget, pinned by
+                 validation      a 1-trial refit                             └──► 6 serve: serving deployment → a session,
+                                                                                   a window per /query, checked against step 4
+                                                                             └──► 7 library view: the fit's windows
+                                                                                  embedded again, for a live app
 ```
 
 ### The lifecycle the steps use
@@ -545,9 +555,8 @@ copies `ad` into your project (`POST /agents/blueprints/ad/copy`) and optimizes 
 - **A package has no values.** It pins one blueprint and the models it resolves to (the
   Omega encoder `mdl_…`, the fitted detector `aar_…`) and runs the blueprint exactly as
   promoted. So what the delivery needs is set at Optimize: `output_score: true` is pinned
-  there. There is no per-run step or threshold: the delivery runs at the trial's step, and
-  `score.py` rescores at any threshold from the scores. To deliver at another step, optimize
-  at it. An output such as `output_embeddings` likewise needs a blueprint of its own (a
+  there. There is no per-run step or threshold: the delivery runs at the trial's step, and at
+  the threshold step 2 pinned. To deliver at another step, optimize at it. An output such as `output_embeddings` likewise needs a blueprint of its own (a
   1-trial optimization pinning the winner's values plus the switch, then promoted).
 - **Deployments: `batch` or `serving`.** A batch deployment is ready at once; each batch
   session is one run over its input files. A serving deployment places and loads the agent
@@ -637,39 +646,129 @@ Give an option several values to search it; `--threshold LOW:HIGH` searches a fl
   otr_…  completed {"n_neighbors": 10}  macro-F1 0.8336  anomaly F1 0.8161  recall 0.692  precision 0.995  windows 1,265
 ```
 
-## Step 2 — Promote, then test once
+## Step 2 — Promote, then set the operating point for a false-alarm budget
+
+```sh
+python operating_point.py --roles $R --out out --name ad-sample --false-alarms-per-week 1 --windows-in-a-row 3
+python operating_point.py ... --false-alarms-per-day 0.5      # the same budget, counted a day
+python operating_point.py ... --threshold 1.200                # or set the threshold yourself
+```
+
+Two settings decide how often an alarm rings, and neither changes the scores. **Only the
+first is a setting of the AD agent:**
+
+- **The threshold** (agent config): the blueprint's `values.threshold`. The agent labels a
+  window `anomaly` when its `anomaly_score` is over it.
+- **The windows in a row** (not agent config): how many anomaly windows in a row ring an
+  alarm. The agent labels each window on its own; whatever reads its labels applies this rule
+  (`score.py`, `serve.py`, your alarm system). Each extra window adds one step of delay.
+
+A false-alarm budget counts **alarms**, so it needs both: at one threshold, the TEP quickstart's
+normal runs rang 30 alarms in four weeks at 1 window, 5 at 2 in a row, none at 3. Set it the
+way the people who answer the alarms count them, a week or a day, not as a share of windows.
+
+1. **Promote** the best trial: `POST /agents/optimizations/{opt}/trials/{trial}/promote` with a
+   `name` and no key. The blueprint pins the trial's values and carries the fitted detector as a
+   registry artifact (`aar_…`). Choosing the key outside a project needs the admin role: a developer (every free-trial user) gets **403**, "choosing the `blueprint_key` of a promoted blueprint requires the admin role". So the script lets the platform key the blueprint, `<copy key>-otr_<trial id>` (here `ad-sample-base-otr_…`), unique per trial, with the `name` we chose (the console's "Blueprint name"; it never asks for a key).
+2. **Score known-normal data:** package it, deploy it in batch, and run one session on the role
+   files' `calibration.csv` (validation's normal-only recordings, which the detector was not
+   fitted on). Its scores are what normal running looks like to this detector.
+3. **Choose, from those scores alone:** the budget over the calibration file's span, rounded
+   down, is the number of alarms allowed; the threshold is the most sensitive at which the file
+   would ring no more, an alarm being `--windows-in-a-row` windows over it within one gap-free
+   piece of a recording. The scan walks down from the highest score and **stops at the first
+   threshold that breaks the budget**: far enough down, the runs merge into one long alarm per
+   recording, which counts once, and "the lowest that fits" would flag almost every window. No
+   fault data is read: detection is measured afterwards, by the test.
+4. **Pin it in the agent.** `predicted_label` comes from the blueprint's threshold, a package
+   takes no values, and a promoted blueprint's threshold can't be overridden: a copy with
+   `overrides.values.threshold` is a 400 ("the model fitted in `detection_head` depends on
+   it"), a batch session takes no values (422), and a serving session refuses it too ("reaches
+   node `detection_head` outside its session fields"; production, 2026-12-02). So a 1-trial
+   optimization pins every value of the trial with the chosen threshold, on the same files, and
+   its trial is promoted. The detector is refitted on the same data: the scores come out the
+   same, only the labels move.
+5. **Check** the new blueprint on the calibration file: the same scores, and every label
+   `anomaly` exactly when the score is over the threshold.
+
+**Expect, on the sample** (production, 2026-12-02: 2.5 min for the calibration run, 3 for
+the refit, 2.5 for the check):
+
+```
+promoted otr_… -> ad-sample-base-otr_… (blp_…)
+calibration: 575 known-normal windows scored (20 invalid, across gaps); 1.39% over the trial's 1.215
+
+calibration: 575 known-normal windows over 9.6 days; an alarm is 3 windows in a row over the threshold; at most 1 false alarm(s) a week = 1 in 9.6 days
+   threshold window rate  alarms per week
+       1.143       9.91%       6     4.38
+       1.170       5.04%       2     1.46
+       1.204       2.09%       2     1.46
+       1.207       1.91%       1     0.73   <- chosen
+       1.233       1.04%       0     0.00
+
+budget -> threshold: 1 false alarm(s) a week over the calibration file's 1.4 weeks = 1.4, so at most 1 alarm(s);
+  the lowest threshold at which it rings no more than 1 is 1.207 (it rings 1);
+  pinned as the blueprint's values.threshold = 1.207
+otr_…: validation macro-F1 0.8411, recall 0.720, precision 0.975
+promoted otr_… -> ad-sample-base-otr_… (blp_…)
+
+operating point: threshold 1.207, 3 windows in a row; blueprint ad-sample-base-otr_… (blp_…)
+check on calibration.csv: 575 windows; scores identical to the calibration run's; 11 labelled anomaly; 0 labels disagree with score > threshold
+```
+
+The calibration file's 575 windows are 9.6 days at a window every 24 minutes (`step_size` 8
+of the manifest's 3-minute `step_ms`), so 1 a week allows 1 alarm; 1.207 is the most
+sensitive threshold that rings no more, and just below it two ring. The refit's scores are
+identical to the trial's: only the labels move.
+
+- **Leave margin: a budget set on a short normal period may not hold.** The calibration file
+  is a sample of normal; where the threshold sits in its far tail, the gap to other normal
+  running barely matters, and where it sits in the bulk of the scores, it multiplies. On the
+  TEP quickstart's 19 days of normal runs, budgets up to 2 a week (3 in a row) held on the
+  delivery's 27.7 days; 0.5 a day picked a threshold that rang 1.70 a day, because those 10
+  runs scored lower than the delivery's normal running (2.70% against 5.12% of windows over
+  1.189). Ask for less than you can afford, or set it on more normal running time, from every
+  operating condition the agent will see. Step 5 says whether it held.
+- **A budget below one alarm in the calibration file's span can't be told apart from zero:**
+  the script says so and picks the threshold that rings none.
+- **The windows in a row matter as much as the threshold.** At 1 in a row a single noisy
+  window rings; at many, the calibration file almost never alarms, so its budget is met only
+  with the threshold low in the scores. 3 in a row carried over on TEP.
+- **To set another operating point,** move `operating_point_state.json`, `test_state.json`
+  and `deliver_state.json` in `out/` aside and rerun steps 2–5.
+
+## Step 3 — Test once
 
 ```sh
 python promote_and_test.py --roles $R --out out --name ad-sample
 ```
 
-1. **Promote** the best trial: `POST /agents/optimizations/{opt}/trials/{trial}/promote` with a
-   `name` and no key. The blueprint pins the trial's values and carries the fitted detector as a
-   registry artifact (`aar_…`). Choosing the key outside a project needs the admin role: a developer (every free-trial user) gets **403**, "choosing the `blueprint_key` of a promoted blueprint requires the admin role". So the script lets the platform key the blueprint, `<copy key>-otr_<trial id>` (here `ad-sample-base-otr_…`), unique per trial, with the `name` we chose (the console's "Blueprint name"; it never asks for a key). `--blueprint-key` chooses one, for an admin.
-2. **Test once:** `POST /agents/evals` with `blueprint_id`, every test file and
-   `emit_predictions: true`. An eval takes no value overrides: it runs at the trial's own
-   threshold and step.
-3. **Check before reporting:** every prediction's `expected` label equals the sidecar's at
+1. **Test once:** `POST /agents/evals` with step 2's `blueprint_id`, every test file and
+   `emit_predictions: true`. An eval takes no value overrides: it runs at the blueprint's own
+   threshold and step, the ones step 2 pinned. (Without step 2, the script promotes the best
+   trial and tests that, at the trial's threshold.)
+2. **Check before reporting:** every prediction's `expected` label equals the sidecar's at
    the window's last row (windows tile each file from row 0 at `step_size`; a window's place
    is its rank within its file by `key.predicted`, its [start, end] in epoch seconds), and
    the offline confusion matrix equals the platform's.
 
-**Expect, on the sample** (1 min for the eval on production, 2026-11-12; up to ~8 on a busy queue):
+**Expect, on the sample** (2.5 min for the eval on production, 2026-12-02; up to ~8 on a busy queue):
 
 ```
-promoted otr_… -> ad-sample-base-otr_… (blp_…)
-test, 2 files: macro-F1 0.7462  anomaly F1 0.8247  recall 0.702  precision 1.000  windows 805 (25 abstained)
+testing step 2's blueprint ad-sample-base-otr_… (threshold 1.207)
+test, 2 files: macro-F1 0.7496  anomaly F1 0.8281  recall 0.707  precision 1.000  windows 805 (25 abstained)
   false alarms on normal windows: 0 / 205 (0.00%)
   idv01          window detection   100 /   100  1.000
-  idv10          window detection    28 /   100  0.280
+  idv10          window detection    31 /   100  0.310
   idv15          window detection     0 /   100  0.000
 ```
 
 The 25 abstained windows cross the gaps between joined recordings. Macro-F1 moves with the
 class mix (test here is 29% normal rows); anomaly F1, recall and precision are the numbers
-to read. Once you have seen the test, the setting is frozen.
+to read. The threshold was set before the test, so the test describes the agent steps 4–7
+run; once you have seen it, the setting is frozen.
 
-## Step 3 — Deliver
+## Step 4 — Deliver
 
 ```sh
 python deliver.py --roles $R --out out --name ad-sample --background     # tail -f out/deliver.log
@@ -689,18 +788,18 @@ python deliver.py --roles $R --out out --name ad-sample --background     # tail 
    `/api/files/<fil_…>/content`, so fetch `<root>` + ref, not `<root>/api` + ref. Each output
    is downloaded again until its last window reaches the input's end.
 
-The delivery runs at the trial's window, step and threshold, with scores on (pinned at
-Optimize): a package carries no values. On the sample that is step 8, a score every 24
-minutes. **Expect, on the sample** (production, 2026-11-12, 82 s): `2 of 2 delivery files have
-complete outputs`, 805 scored windows in `delivery_01.csv`.
+The delivery runs at the trial's window and step and step 2's threshold, with scores on
+(pinned at Optimize): a package carries no values. On the sample that is step 8, a score every 24
+minutes. **Expect, on the sample** (production, 2026-12-02, 2.5 min): `1 of 1 delivery files have
+complete outputs`, 805 scored windows in `delivery_01.csv`; the calibration file was step 2's.
 
 - **No step-1 delivery any more.** A bundle could deliver at `step_size: 1` over a step-8
   fit; a package can't override the step, and the step is also the fit's. Choose the step at
   Optimize for the cadence you want alerts at. Fewer windows also make the delivery fast:
   83 s here, against ~13 min at step 1 through a bundle.
-- **No delivery threshold.** `score.py` rescores at the trial's threshold and at a
-  calibrated one from the scores, so nothing is lost; `predicted_label` in the output is the
-  trial's.
+- **The threshold is step 2's.** `predicted_label` in the output is at the threshold the
+  agent was tested at; the calibration file, which step 2 already ran, isn't delivered again.
+  Every row carries `anomaly_score`, so `score.py` can still rescore at another threshold.
 - **A session's time limit** (`DeadlineExceeded`: the free trial stopped a bundle run after 2
   hours, with no output). A plain rerun hits it again. `--max-windows-per-run N` delivers the
   same windows in sessions of at most N: each starts on a multiple of the step and overlaps
@@ -731,80 +830,85 @@ complete outputs`, 805 scored windows in `delivery_01.csv`.
   (768-d) and an `embedding_<channel>_features` column, each cell a JSON list, so keep it off
   for delivery (one TEP delivery file grew to 327 MB). Nothing else returns embeddings: a
   trial, an eval (predictions only) and the promoted detector (`aar_…`, no download route)
-  don't. To plot where the fit's normal sits, recompute the library's: Step 6 makes that
+  don't. To plot where the fit's normal sits, recompute the library's: Step 7 makes that
   blueprint.
 - **A package lists its deployments, and a deployment its sessions**
   (`GET /agents/deployments?package_id=`, `GET /agents/sessions?deployment_id=`), so the
   sessions a rerun replaced are found too. `cleanup.py` uses them.
 
-## Step 4 — Score the delivery
+## Step 5 — Score the delivery, and check the budget
 
 ```sh
 python score.py --roles $R --out out
 ```
 
 Each window is paired with the held-back label of its last row; windows the platform marked
-invalid are left out and counted. At the trial's threshold, and at one set to a 1%
-false-alarm rate on the calibration file's scores, per incident type: **window detection**,
-**detected** (3 consecutive windows over the threshold at or after onset, never across a gap
-in the recording), **delay** to that detection in operating hours (a gap counts as one
-sample, as in `serve.py`), and **AUROC** against every normal window; overall, the
-**false-alarm rate**.
+invalid are left out and counted. At the agent's own threshold and step 2's windows in a row
+(`--windows-in-a-row` tries another), per incident type: **window detection**, **detected**
+(that many windows in a row over the threshold at or after onset, never across a gap in the
+recording), **delay** to that detection in operating hours (a gap counts as one sample, as in
+`serve.py`), and **AUROC** against every normal window; overall, the **false-alarm rate** on
+normal windows. Then **the budget check**: the alarms the delivery's normal windows would have
+rung, a week (or a day), against step 2's budget, `held` or `NOT held`.
 
-**Expect, on the sample** (production, 2026-11-12, step 8):
+**Expect, on the sample** (production, 2026-12-02, step 8):
 
 ```
-delivery: 1 files, 805 windows scored; left out: 50 invalid, 0 with no label at finish time
-calibration: 575 known-normal windows; 1.39% over the trial's threshold; threshold for 1% false alarms = 1.233
-=== calibrated to 1% false alarms on known-normal data: threshold 1.233, sustain 3 ===
+delivery: 1 files, 805 windows scored; left out: 30 invalid, 0 with no label at finish time
+
+=== the agent's own threshold: threshold 1.207, 3 windows in a row ===
   type           window det  detected  delay h   AUROC
   idv01               99.0%    1/1        1.20   1.000
   idv02               98.0%    1/1        1.60   0.992
   idv05              100.0%    1/1        0.80   1.000
-  idv10               44.0%    1/1        3.20   0.907
+  idv10               47.0%    1/1        3.20   0.907
   idv13               95.0%    1/1        2.80   0.974
   idv15                2.0%    0/1           —   0.594
-  false alarms on normal windows: 0.00% (0 / 205)
-  mean window detection 73.0%   macro AUROC 0.911
+  false alarms on normal windows: 0.49% (1 / 205)
+  mean window detection 73.5%   macro AUROC 0.911
+
+budget: 0 false alarm(s) in 3.4 days of normal running = 0.00 a week, against 1 a week set on the calibration file: held
 ```
 
-- **Against the step-1 bundle delivery** (production, 2026-10-28): the same detection and
-  AUROC (72.8%, 0.911); delays read 0.35–0.7 h longer, since "detected" takes 3
-  consecutive windows and those now span 48 minutes, and 8 times fewer normal windows make
-  the false-alarm rate coarser (0 of 205 here, 6 of 1,591 at step 1).
+- **The sample's delivery has 3.4 days of normal running,** too little to tell a budget of 1 a
+  week from one of 0: it shows the check, not a test of it. The quickstart's 27.7 days do.
+- **Against the old way** (2026-11-12: the trial's threshold, then 1.233 set afterwards for 1%
+  of the calibration file's windows): 73.0% window detection at 1.233 and the same detections;
+  1.207 flags a few more of IDV 10's windows (47% against 44%).
+
 - **Read "detected" with the window rate and the delay.** At step 1, IDV 15 counted as
   detected 34.8 h after onset with 1.8% of its windows flagged and AUROC 0.597: a false alarm
   that happened to fall after onset. It is one of the three TEP faults the literature calls
   undetectable; at step 8 it is not detected.
-- **Step changes are caught within one to two hours, slow faults in hours** (IDV 13's drift 2.8 h).
-- The quickstart, on 4 delivery files of 21 runs each, reads 78.0% detection at 1.41% false
-  alarms, AUROC 0.901, with all 17 detectable fault types caught in every run.
-- **The calibrated threshold is a 1% operating point only on data like the calibration
-  file.** That file is validation's normal-only recordings, so it inherits their operating
-  conditions. On SKAB (2026-10-31) they covered one of the pump's three flow levels: 0.70% of
-  calibration windows crossed the trial's 1.604, so "calibrating" lowered the threshold to
-  1.562, and the delivery's own normal windows then crossed it **4.94%** of the time (3.47% at
-  the trial's). On TEP, whose validation normal covers the plant's one operating point, the
-  calibrated threshold held: 0.38%. `score.py` prints a note when the delivery's normal windows
-  cross the calibrated threshold more than twice as often as `--far` (at least 10 windows).
-  The fix is in the role files: give validation normal-only recordings from every operating
-  condition the delivery will see.
+- **Step changes are caught within one to two hours, slow faults in hours.**
+- **The quickstart, on 4 delivery files of 21 runs each** (production, 2026-12-02), set 1
+  false alarm a week at 3 in a row on 19 days of normal runs: threshold 1.189. On the delivery
+  it read 79.8% window detection, all 17 detectable fault types caught in every run, AUROC
+  0.903, and 1 false alarm in 27.7 days of normal running: the budget held.
+- **A budget holds only on data like the calibration file.** That file is validation's
+  normal-only recordings, so it inherits their operating conditions. On SKAB (2026-10-31) they
+  covered one of the pump's three flow levels: the delivery's own normal windows then crossed a
+  threshold set for 1% of calibration windows **4.94%** of the time. On TEP, whose normal runs
+  all share the plant's one operating point, they still scored lower than the delivery's: 2.70%
+  of windows over 1.189 against 5.12%, which a tight budget absorbed and a loose one did not
+  (step 2). The fix is in the role files: normal-only recordings from every operating
+  condition the delivery will see, and as much normal running as you have.
 
-## Step 5 — Serve it
+## Step 6 — Serve it
 
 ```sh
 python serve.py --roles $R --out out --recordings normal_48h_run43 idv05_run3   # ~4 min
 python serve.py --roles $R --out out --windows-per-query 16                     # 16 windows a query
 ```
 
-Steps 3–4 score stored data in batch. **Agent serving** keeps an agent loaded and answers a
+Steps 4–5 score stored data in batch. **Agent serving** keeps an agent loaded and answers a
 window in one round trip, with no upload, queue or polling: how a live system would ask about
 the latest `window_size` samples. A serving deployment holds a serving worker until it is
 stopped; free-trial accounts serve on CPU only, so answers can be slower than below.
 
 1. **A package of the promoted blueprint, as it is** (`POST /agents/packages`). No served copy
    of the blueprint is needed: for a serving deployment, the platform supplies the
-   `atai-records` serving source and sink itself, in place of the CSV ones. **Step 6's
+   `atai-records` serving source and sink itself, in place of the CSV ones. **Step 7's
    embeddings blueprint, served the same way**, carries `embedding_<channel>` (768 values per
    channel) in each answer: what a live app needs to place each window among the library's.
    SKAB's app (8 channels, free trial, through a bundle, 2026-10-31) got all 8 in every answer
@@ -825,7 +929,7 @@ stopped; free-trial accounts serve on CPU only, so answers can be slower than be
    `{"anomaly_score": 1.0618, "finish_timestamp": 47, "invalid": "false", "predicted_label": "normal", "start_timestamp": 0}`.
    The timestamps are sample indices within the query, not times. `window + (N − 1) × step`
    rows give N windows, `step` apart.
-4. **Every answer against batch** (step 3's output): the same label, the score within 10⁻⁴
+4. **Every answer against batch** (step 4's output): the same label, the score within 10⁻⁴
    relative, and each recording's first sustained alarm, served and batch. The replay sends
    the windows batch scored, at the trial's step.
 5. **The session cancelled, the deployment stopped, and the session, deployment and package
@@ -866,7 +970,7 @@ more samples before asking. For stored data, deliver in batch.
 - **A session that stops taking queries answers 409** (cancelled, or its deployment ended):
   open a new session, on a new deployment if the old one is no longer `ready`.
 
-## Step 6 — The library view, for a live app
+## Step 7 — The library view, for a live app
 
 ```sh
 python library_embeddings.py --roles $R --out out                     # batch: one session per library file
@@ -936,9 +1040,8 @@ of nothing.
 - **No default search space.** Leaving `search_space` out is a `400`; give at least one parameter.
 - **`threshold` as a list of floats is a 422**; use one value or `{"type": "float_range", "min", "max"}`.
 - **The eval number and the delivery number measure different things.** Evals scores windows
-  at the trial's threshold and stride; the delivery is scored per incident, with a delay, at
-  the trial's stride and a calibrated threshold. Report both, and the calibrated threshold's
-  false-alarm rate on the delivery's normal windows next to the rate it was set for.
+  at the agent's threshold and stride; the delivery is scored per incident, with a delay, and
+  by false alarms against the budget. Report both, and whether the budget held.
 - **Don't trust `completed` for the output, or `failed` for the session**: `deliver.py`
   downloads until the output reaches the input's end, and a session reported failed can still
   have one.
@@ -994,12 +1097,13 @@ skills/atai-anomaly-discovery-agent/
 │       ├── common.py           the role-file manifest, examples, pinned columns, the project
 │       ├── background.py       --background: nohup (+ caffeinate on macOS), output to a log
 │       ├── optimize.py         Step 1: the project and its copy of `ad` → search space → Optimizations API → trials
-│       ├── promote_and_test.py Step 2: best trial → blueprint → one eval, predictions checked
-│       ├── deliver.py          Step 3: package → batch deployment → a session per file → complete outputs
-│       ├── score.py            Step 4: detection, delay, AUROC, false alarms, at two thresholds
-│       ├── serve.py            Step 5: package → serving deployment → a session, a query per window, against step 3
-│       ├── library_embeddings.py Step 6: the library's embeddings (batch, or --serving) → a PCA 1-2 view for an app
-│       ├── cleanup.py          the sessions, deployments and packages of steps 3, 5 and 6, from out/
+│       ├── operating_point.py  Step 2: best trial → blueprint → the calibration file's scores → the threshold for a false-alarm budget → a 1-trial refit, checked
+│       ├── promote_and_test.py Step 3: step 2's blueprint → one eval, predictions checked
+│       ├── deliver.py          Step 4: package → batch deployment → a session per file → complete outputs
+│       ├── score.py            Step 5: detection, delay, AUROC, false alarms, and whether the budget held
+│       ├── serve.py            Step 6: package → serving deployment → a session, a query per window, against step 4
+│       ├── library_embeddings.py Step 7: the library's embeddings (batch, or --serving) → a PCA 1-2 view for an app
+│       ├── cleanup.py          the sessions, deployments and packages of steps 2, 4, 6 and 7, from out/
 │       └── requirements.txt    numpy, pandas (score.py, promote_and_test.py, serve.py, library_embeddings.py)
 └── tests/
     ├── test_references.py    ← Path 1: network-free unit tests

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Path 2, step 2: promote the best trial to a blueprint, then test it once with the Evals API.
+"""Path 2, step 3: test the agent once with the Evals API, at the operating point step 2 set.
 
-1. Promote the best completed trial across optimize.py's runs (or --trial):
+1. The blueprint: operating_point.py's (step 2), which pins the trial's values at the threshold
+   chosen for a false-alarm budget. Without step 2 (an earlier run), it promotes the best
+   completed trial across optimize.py's runs (or --trial) and tests that, at the trial's threshold:
    POST /agents/optimizations/{opt}/trials/{trial}/promote under the platform's key,
    `<copy key>-otr_<trial id>`, e.g. `ad-sample-base-otr_…` (--blueprint-key chooses one,
    which can need the admin role). The
@@ -116,6 +118,16 @@ def main(argv=None):
         sys.exit(f"{sf} is from {state['endpoint']}, a different deployment from {root()}: "
                  f"move it aside to promote and test here, or set .env to that deployment")
     state["endpoint"] = root()
+    op_file = os.path.join(a.out, "operating_point_state.json")
+    op = json.load(open(op_file)) if os.path.exists(op_file) else {}
+    if op.get("blueprint"):
+        if state.get("blueprint", op["blueprint"])["id"] != op["blueprint"]["id"]:
+            sys.exit(f"{sf} tested {state['blueprint']['key']}, not step 2's {op['blueprint']['key']}: "
+                     f"move it aside to test again")
+        if "blueprint" not in state:
+            log(f"testing step 2's blueprint {op['blueprint']['key']} (threshold {op['threshold']})")
+        state["blueprint"] = op["blueprint"]
+        json.dump(state, open(sf, "w"), indent=1)
     if "blueprint" not in state:
         run, trial = best(a.out)
         if a.trial:

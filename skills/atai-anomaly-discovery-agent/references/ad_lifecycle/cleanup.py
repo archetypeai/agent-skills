@@ -9,6 +9,8 @@ From the packages recorded in <out>/:
   serve_state.json     serve.py's, if it was killed before it could delete them. A serving
                        deployment holds a serving worker until it is stopped.
   deliver_state.json   deliver.py's.
+  operating_point_state.json  operating_point.py's two batch runs on the calibration file
+                       (the calibration run and the check); its blueprints and optimization stay.
   library_state.json   library_embeddings.py's batch package (its embeddings blueprint is
                        kept for a rerun).
   library_serving_state.json  library_embeddings.py --serving's, if it was killed before it
@@ -64,7 +66,9 @@ def main(argv=None):
     check_auth(log)
     serve, deliver, test = load(a.out, "serve_state"), load(a.out, "deliver_state"), load(a.out, "test_state")
     library, library_serving = load(a.out, "library_state"), load(a.out, "library_serving_state")
-    for st in (serve, deliver, library, library_serving):
+    op = load(a.out, "operating_point_state")
+    calibration, check = op.get("calibration_run", {}), op.get("check_run", {})
+    for st in (serve, deliver, library, library_serving, op):
         if not same_deployment(st):
             sys.exit(f"ids in {a.out} are from {st['endpoint']}, a different deployment from {root()}: "
                      f"set .env to that deployment")
@@ -79,7 +83,8 @@ def main(argv=None):
                 return False
             raise
     packages = [(what, st["package"]) for what, st in (("serving", serve), ("delivery", deliver),
-                                                        ("library", library), ("library serving", library_serving))
+                                                        ("library", library), ("library serving", library_serving),
+                                                        ("calibration", calibration), ("check", check))
                 if st.get("package") and exists(st["package"])]
     ids = lambda kind, **q: [r["id"] for r in list_all(lifecycle_url(kind) + "?" + "&".join(f"{k}={v}" for k, v in q.items()))]  # noqa: E731
     todo_all = targets(packages, lambda p: ids("deployments", package_id=p), lambda d: ids("sessions", deployment_id=d))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Path 2, step 4: score the delivery against the held-back labels. Offline, no API key.
+"""Path 2, step 5: score the delivery against the held-back labels. Offline, no API key.
 
 Each output window is paired with the held-back label of its last row (the sidecar row
 whose timestamp equals `finish_timestamp`); windows the platform marked invalid (across a
@@ -22,6 +22,10 @@ The calibrated threshold means --far only on data like the calibration file (val
 normal-only recordings). If the delivery's own normal windows cross it far more often, the
 calibration file is not typical of the delivery's normal operation, and a note says so.
 
+With operating_point.py's state (step 2), it scores once, at the agent's own threshold and
+step 2's windows in a row, and then checks the budget: the false alarms the delivery's normal
+windows would have rung, a week (or a day), against the one step 2 was set for.
+
     python score.py --roles roles --out out
 """
 import argparse
@@ -36,12 +40,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import load_manifest  # noqa: E402
 
 
-def pair(roles, out, f):
-    """The output joined to its sidecar on the window's last row, invalid windows dropped.
+def pair(roles, out, f, subdir="delivery"):
+    """The output (<out>/<subdir>/<file>) joined to its sidecar on the window's last row, invalid windows dropped.
     Each window also gets its last row's gap-free `piece` and `op_ms`, operating time since the
     file's first row with a gap counted as one sample: found in the samples' timestamps, so a
     window dropped for another reason doesn't split a piece."""
-    o = pd.read_csv(os.path.join(out, "delivery", os.path.basename(f["file"])))
+    o = pd.read_csv(os.path.join(out, subdir, os.path.basename(f["file"])))
     s = pd.read_csv(os.path.join(roles, f["labels"]), dtype={"type": str}).fillna({"type": ""})
     o["ms"] = (o.finish_timestamp * 1000).round().astype(np.int64)
     s["ms"] = (s.timestamp * 1000).round().astype(np.int64)
@@ -128,13 +132,16 @@ def calibration_note(calibrated, far, factor=2, min_alarms=10):
 
 
 def show(name, r):
-    print(f"\n=== {name}: threshold {r['threshold']:.3f}, sustain {SUSTAIN} ===")
+    print(f"\n=== {name}: threshold {r['threshold']:.3f}, {SUSTAIN} windows in a row ===")
     print(f"  {'type':<14} {'window det':>10} {'detected':>9} {'delay h':>8} {'AUROC':>7}")
     for k, v in sorted(r["by_type"].items()):
         d = "—" if v["median_delay_h"] is None else f"{v['median_delay_h']:.2f}"
         print(f"  {k:<14} {v['window_detection']:>10.1%} {v['detected']:>4}/{v['recordings']:<4} {d:>8} {v['auroc']:>7.3f}")
     print(f"  false alarms on normal windows: {r['false_alarm_rate']:.2%} ({r['false_alarms']:,} / {r['normal_windows']:,})")
-    print(f"  mean window detection {r['mean_window_detection']:.1%}   macro AUROC {r['macro_auroc']:.3f}")
+    if r["mean_window_detection"] is None:
+        print("  mean window detection —   macro AUROC —   (no incident in the delivery)")
+    else:
+        print(f"  mean window detection {r['mean_window_detection']:.1%}   macro AUROC {r['macro_auroc']:.3f}")
 
 
 SUSTAIN = 3
@@ -146,14 +153,21 @@ def main(argv=None):
     ap.add_argument("--roles", default="roles")
     ap.add_argument("--out", default="out")
     ap.add_argument("--far", type=float, default=0.01, help="target false-alarm rate for the calibrated threshold")
-    ap.add_argument("--sustain", type=int, default=3, help="consecutive windows that make a detection")
+    ap.add_argument("--windows-in-a-row", "--sustain", dest="sustain", type=int,
+                    help="alarm rule applied to the agent's labels, not an agent setting: windows in a row "
+                         "that make a detection (default: step 2's, else 3)")
     a = ap.parse_args(argv)
-    SUSTAIN = a.sustain
     m = load_manifest(a.roles)
     test = json.load(open(os.path.join(a.out, "test_state.json")))
     trial_thr = float(test["blueprint"]["values"]["threshold"])
+    op_file = os.path.join(a.out, "operating_point_state.json")
+    op = json.load(open(op_file)) if os.path.exists(op_file) else {}
+    a.sustain = a.sustain or op.get("sustain", 3)
+    SUSTAIN = a.sustain
     scored, calib, invalid, unmatched = [], [], 0, 0
     for f in m["delivery"]:
+        if f.get("calibration") and op.get("blueprint"):
+            continue                                  # step 2 ran it; it is not delivered again
         j, inv, um = pair(a.roles, a.out, f)
         invalid, unmatched = invalid + inv, unmatched + um
         (calib if f.get("calibration") else scored).append(j)
@@ -161,6 +175,22 @@ def main(argv=None):
     print(f"delivery: {len(scored)} files, {len(windows):,} windows scored; left out: {invalid:,} invalid, "
           f"{unmatched:,} with no label at finish time")
     results = {"trial": evaluate(windows, trial_thr, a.sustain, m["step_ms"])}
+    if op.get("blueprint"):
+        show("the agent's own threshold", results["trial"])
+        from operating_point import PER, alarms, days
+        normal = windows[windows.label == "normal"]
+        stride_ms = int(test["blueprint"]["values"]["step_size"]) * m["step_ms"]   # step_ms is the sample period
+        n, d = alarms(normal, trial_thr, a.sustain), days(normal, stride_ms)
+        results["trial"].update(false_alarm_events=n, normal_days=d)
+        if op.get("budget") is not None:
+            unit, rate = op["budget_unit"], n / max(d, 1e-9) * PER[op["budget_unit"]]
+            held = rate <= op["budget"] + 1e-9
+            print(f"\nbudget: {n} false alarm(s) in {d:.1f} days of normal running = {rate:.2f} a {unit}, against "
+                  f"{op['budget']:g} a {unit} set on the calibration file: "
+                  + ("held" if held else "NOT held: set it on more normal running, or ask for less"))
+            results["trial"].update(budget=op["budget"], budget_unit=unit, budget_held=held)
+        json.dump(results, open(os.path.join(a.out, "delivery", "scores.json"), "w"), indent=1, default=float)
+        return 0
     if calib:
         c = pd.concat(calib, ignore_index=True).anomaly_score.to_numpy()
         thr = float(np.quantile(c, 1 - a.far))

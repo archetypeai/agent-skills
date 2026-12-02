@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Path 2, step 6: the library's embeddings, and a 2-D view of them a live app can draw.
+"""Path 2, step 7: the library's embeddings, and a 2-D view of them a live app can draw.
 
     python library_embeddings.py --roles roles --out out                    # batch: one session per library file
     python library_embeddings.py --roles roles --out out --serving          # a serving session, a query per window
