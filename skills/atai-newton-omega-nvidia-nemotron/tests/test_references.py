@@ -40,6 +40,63 @@ class MakeClientTest(unittest.TestCase):
         self.assertEqual(c.api_endpoint, "https://x.test/api")
         self.assertEqual(c.auth_headers["X-Atai-Client"], "agent_skills")
 
+    def test_endpoint_forms_normalise_to_api(self):
+        for endpoint in ("https://x.test", "https://x.test/", "https://x.test/api",
+                         "https://x.test/api/", "https://x.test/api/inference", "https://x.test/api/lens"):
+            env = {"ATAI_API_KEY": "test-key", "ATAI_API_ENDPOINT": endpoint}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(_common, "load_dotenv_if_available", lambda: None):
+                self.assertEqual(_common.make_client().api_endpoint, "https://x.test/api", endpoint)
+
+
+class OmegaSessionTest(unittest.TestCase):
+    """Omega 1.5 on the Inference API: one session query per window, all channels together."""
+
+    def _client(self, *responses):
+        client = mock.MagicMock()
+        client.api_endpoint = "https://x.test/api"
+        client.requests_post.side_effect = list(responses)
+        return client
+
+    @staticmethod
+    def _rows(channels: int, value: float = 0.5):
+        return {"response": {"success": True, "response": [[value] * (channels * _common.EMBED_DIM)]}}
+
+    def test_opens_session_with_window_and_splits_vectors_per_channel(self):
+        client = self._client({"id": "s1"}, self._rows(2), {})
+        with _common.OmegaSession(client, window_size=256) as session:
+            vectors = session.embed([[0.0] * 256, [1.0] * 256])
+        self.assertEqual([len(v) for v in vectors], [768, 768])
+        open_call, query_call, cancel_call = client.requests_post.call_args_list
+        self.assertTrue(open_call.args[0].endswith("/inference/sessions"))
+        self.assertEqual(json.loads(open_call.kwargs["data_payload"]),
+                         {"model": "omega-embedding", "values": {"window_size": 256, "step_size": 256}})
+        self.assertTrue(query_call.args[0].endswith("/inference/sessions/s1/query"))
+        body = json.loads(query_call.kwargs["data_payload"])
+        self.assertEqual(body["model"], "omega-embedding")
+        self.assertEqual(len(body["events"][0]["event_data"]["contents"]), 2)
+        self.assertTrue(cancel_call.args[0].endswith("/inference/sessions/s1/cancel"))
+
+    def test_reopens_ended_session_and_retries(self):
+        from archetypeai.api_client import ApiError
+
+        ended = ApiError.__new__(ApiError)
+        ended.errors = [{"code": "session_not_running"}]
+        client = self._client({"id": "s1"}, ended, {"id": "s2"}, self._rows(1))
+        session = _common.OmegaSession(client, window_size=16)
+        self.assertEqual(len(session.embed([[0.0] * 16])), 1)
+        self.assertEqual(session.session_id, "s2")
+
+    def test_short_input_fails_loudly(self):
+        client = self._client({"id": "s1"}, {"response": {"success": False, "response": []}})
+        with self.assertRaises(RuntimeError):
+            _common.OmegaSession(client, window_size=256).embed([[0.0] * 100])
+
+    def test_rejects_window_outside_range(self):
+        for size in (8, 2048):
+            with self.assertRaises(ValueError):
+                _common.OmegaSession(mock.MagicMock(), window_size=size)
+
 
 class DotenvTest(unittest.TestCase):
     """The repo-root .env convention: found by walking up from cwd."""

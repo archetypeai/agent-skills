@@ -13,7 +13,7 @@ A failure prints what the status usually means: 403 = wrong key type (NGC),
 404 = model not available to your account, 410 = model retired.
 
     python check_nemotron.py
-    python check_nemotron.py --model nvidia/nemotron-3-super-120b-a12b
+    python check_nemotron.py --model nvidia/nemotron-3.5-super-vl-120b-a12b
     python check_nemotron.py --list          # just list Nemotron chat models
 """
 
