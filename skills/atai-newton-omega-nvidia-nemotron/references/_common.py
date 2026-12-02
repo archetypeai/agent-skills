@@ -1,15 +1,16 @@
 """
-Shared helpers for pairing the Omega encoder (Archetype AI Newton, /query) with
-NVIDIA Nemotron (NVIDIA's hosted, OpenAI-compatible API).
+Shared helpers for pairing the Omega encoder (Newton Omega 1.5 on Archetype AI's
+Inference API) with NVIDIA Nemotron (NVIDIA's hosted, OpenAI-compatible API).
 
 Omega SENSES: it turns a sensor window into embeddings, and a client-side KNN
 turns those into a verdict. Nemotron EXPLAINS: it reads the verdict plus plain
 window statistics and writes operator-facing text. Nemotron never sees an
 embedding — vectors mean nothing to a language model.
 
-The Omega half mirrors `atai-newton-omega-model/references/_common.py` (one
-/query per channel, fanned out). The Nemotron half uses only the standard
-library, so there is no OpenAI SDK dependency.
+The Omega half is a trimmed copy of `atai-newton-omega-inference-api/references/
+_common.py`: a session fixes the window length, and one query embeds all of a
+window's channels. The Nemotron half uses only the standard library, so there
+is no OpenAI SDK dependency.
 
 Credential lookup (first hit wins): env vars, then the nearest .env found by
 walking up from cwd (normally the one at the repo root, shared by every skill),
@@ -31,16 +32,18 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from pathlib import Path
 from typing import Any
 
-OMEGA_MODEL = "OmegaEncoder::omega_embeddings_1_4"
+OMEGA_MODEL = "omega-embedding"  # Newton Omega 1.5 on the Inference API
 EMBED_DIM = 768
+MIN_WINDOW, MAX_WINDOW = 16, 1024  # session window_size range
+SESSION_ENDED = {"session_not_running", "not_found"}
 TIME_COLUMNS = {"timestamp", "time", "ts", "datetime", "date"}
 
 NVIDIA_ENDPOINT = "https://integrate.api.nvidia.com/v1"
-NEMOTRON_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+NEMOTRON_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 NEMOTRON_TIMEOUT = 60
 
 # What each NVIDIA status usually means in practice — the API's own messages are terse.
@@ -98,7 +101,7 @@ def missing_key_message(name: str, create_hint: str) -> str:
     return f"{name} is not set or empty in {', '.join(loaded)} (or the environment). {create_hint}"
 
 
-# ---------------------------------------------------------------- Omega (/query)
+# ---------------------------------------------------------------- Omega 1.5 (Inference API)
 
 def make_client():
     """Official ArchetypeAI client. Both ATAI_API_KEY and ATAI_API_ENDPOINT are required."""
@@ -111,38 +114,107 @@ def make_client():
     api_endpoint = os.environ.get("ATAI_API_ENDPOINT")
     if not api_endpoint:
         sys.exit(missing_key_message("ATAI_API_ENDPOINT", "e.g. https://platform.u1.archetypeai.app/api — there is no default."))
-    api_endpoint = re.sub(r"/api(/lens)?$", "", api_endpoint.rstrip("/"))
-    api_endpoint = re.sub(r"/v[0-9]+(\.[0-9]+)*$", "", api_endpoint) + "/api"
+    api_endpoint = re.sub(r"/v[0-9]+(\.[0-9]+)*$", "", api_endpoint.rstrip("/"))
+    api_endpoint = re.sub(r"/api(/lens|/inference)?$", "", api_endpoint) + "/api"
     return ArchetypeAI(api_key, api_endpoint=api_endpoint, client="agent_skills")
 
 
-def _embed_channel(client, channel_values: list[float]) -> list[float]:
-    body = {
-        "query": "",
-        "model": OMEGA_MODEL,
-        "normalize_input": False,
-        "events": [{"type": "data.numeric_array", "event_data": {"contents": [channel_values]}}],
-    }
-    payload = client.requests_post(
-        f"{client.api_endpoint}/lens/query",
+def _post(client, path: str, body: dict) -> dict:
+    return client.requests_post(
+        f"{client.api_endpoint}{path}",
         data_payload=json.dumps(body),
         additional_headers={"Content-Type": "application/json"},
     )
-    response = payload.get("response")
-    vector = response.get("response") if isinstance(response, dict) else response
-    if vector and isinstance(vector[0], list):
-        vector = vector[0]
-    return vector or []
 
 
-def embed(client, window: list[list[float]], max_workers: int = 8) -> list[list[float]]:
-    """Embed a channel-first `[channels x timesteps]` window: one /query per channel, in parallel.
+def _query_body(window: list[list[float]]) -> dict:
+    return {
+        "model": OMEGA_MODEL,
+        "query": "",
+        "events": [{"type": "data.numeric_array", "event_data": {"contents": window}}],
+    }
 
-    Pre-scale the window with a scaler fit once on your reference pool; this sends
-    normalize_input=false so cross-window amplitude survives (see atai-newton-omega-model).
+
+def _rows_from(payload: dict, channel_count: int) -> list[list[float]]:
+    response = payload.get("response") or {}
+    # Input shorter than the window comes back as success=false, empty, with no message.
+    if not response.get("success"):
+        raise RuntimeError("Omega returned success=false (is the input shorter than the window?)")
+    rows = response.get("response") or []
+    if not rows or any(len(row) != channel_count * EMBED_DIM for row in rows):
+        raise RuntimeError(f"unexpected embedding shape for {channel_count} channels")
+    return rows
+
+
+class OmegaSession:
+    """An Inference API session for Omega 1.5 with a fixed window length (16-1024).
+
+    Use it as a context manager so the session is cancelled when you're done
+    (each org can hold 16 open sessions per model):
+
+        with OmegaSession(client, window_size=256) as session:
+            vectors = session.embed(window)   # [channels] -> 768-d
+
+    A session ends when cancelled, when idle long enough, or when its server is
+    replaced; a query then fails with HTTP 409 `session_not_running`, and
+    `embed()` reopens the session and retries once. Full version, with channel
+    splitting for very wide windows: `atai-newton-omega-inference-api`.
     """
-    with ThreadPoolExecutor(max_workers=min(max_workers, len(window))) as executor:
-        return list(executor.map(lambda channel: _embed_channel(client, channel), window))
+
+    def __init__(self, client, window_size: int = MAX_WINDOW):
+        if not MIN_WINDOW <= window_size <= MAX_WINDOW:
+            raise ValueError(f"window_size must be {MIN_WINDOW}-{MAX_WINDOW}, got {window_size}")
+        self.client = client
+        self.values = {"window_size": window_size, "step_size": window_size}
+        self.session_id: str | None = None
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> "OmegaSession":
+        self.open()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def open(self, replace: str | None = None) -> str:
+        """Open the session (or reopen it if `replace` is the current id)."""
+        with self._lock:
+            if self.session_id is None or self.session_id == replace:
+                self.session_id = _post(self.client, "/inference/sessions",
+                                        {"model": OMEGA_MODEL, "values": self.values})["id"]
+            return self.session_id
+
+    def close(self) -> None:
+        """Cancel the session, freeing its place under the org's limit."""
+        with self._lock:
+            session_id, self.session_id = self.session_id, None
+        if session_id:
+            try:
+                self.client.requests_post(
+                    f"{self.client.api_endpoint}/inference/sessions/{session_id}/cancel", data_payload=b"")
+            except Exception:  # noqa: BLE001 — an idle session expires anyway
+                pass
+
+    def embed(self, window: list[list[float]]) -> list[list[float]]:
+        """Embed ONE channel-first `[channels x window_size]` window in one query: a 768-d vector per channel.
+
+        Pre-scale the window with a scaler fit once on your reference pool (see
+        atai-newton-omega-inference-api).
+        """
+        from archetypeai.api_client import ApiError
+
+        session_id = self.open()
+        try:
+            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window))
+        except ApiError as error:
+            if not {item.get("code") for item in (error.errors or [])} & SESSION_ENDED:
+                raise
+            session_id = self.open(replace=session_id)
+            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window))
+        rows = _rows_from(payload, len(window))
+        if len(rows) != 1:
+            raise ValueError(f"expected one window, got {len(rows)}; slice the input to window_size")
+        return [rows[0][c * EMBED_DIM:(c + 1) * EMBED_DIM] for c in range(len(window))]
 
 
 def read_series(csv_path: str | Path, time_columns: set[str] = TIME_COLUMNS) -> tuple[list[str], list[list[float]]]:

@@ -1,8 +1,8 @@
 ---
 name: atai-newton-omega-nvidia-nemotron
 description: >
-  Pair Archetype AI's Omega encoder (`OmegaEncoder::omega_embeddings_1_4`
-  over `/query`) with NVIDIA Nemotron on NVIDIA's hosted API
+  Pair Archetype AI's Omega encoder (Newton Omega 1.5, `omega-embedding`, on
+  the Inference API) with NVIDIA Nemotron on NVIDIA's hosted API
   (`integrate.api.nvidia.com`) — Omega + client-side KNN decide what state a
   sensor window is in, Nemotron explains it in operator language. Use this
   skill when the user wants an LLM to turn Omega/KNN verdicts into fault
@@ -12,9 +12,9 @@ description: >
   model retirement, turning Nemotron 3's reasoning off, JSON-only prompts
   with validation, peer/baseline comparison, caching, and two worked demos
   (SWaT operator suggestions, wind-turbine fault briefs). For the Omega call
-  itself see `atai-newton-omega-model`; for data prep see
+  itself see `atai-newton-omega-inference-api`; for data prep see
   `atai-newton-omega-model-data-prep`. Do NOT use for Newton's own text
-  reasoning (that's `atai-newton-fusion-model`).
+  reasoning (that's `atai-newton-fusion-inference-api`).
 ---
 
 # Newton Omega × NVIDIA Nemotron — Omega senses, Nemotron explains
@@ -22,7 +22,7 @@ description: >
 Omega turns sensor windows into embeddings; a client-side KNN turns those into a verdict (`healthy` / `fault`, `normal` / `attack`, …). That verdict is accurate but mute. This skill adds **NVIDIA Nemotron** as the explanation layer: when Omega flags something, Nemotron reads the verdict and plain window statistics and writes what an operator needs — what changed, the likely cause, what to check.
 
 ```
-sensor window ──► scale ──► Omega /query (one per channel) ──► KNN vs n-shot library ──► verdict + votes
+sensor window ──► scale ──► Omega 1.5 session query ──► KNN vs n-shot library ──► verdict + votes
                                                                                             │
                          window stats (+ healthy baseline or peer) ─────────────────────────┤
                                                                                             ▼
@@ -37,8 +37,23 @@ sensor window ──► scale ──► Omega /query (one per channel) ──►
 - The user specifically wants **NVIDIA Nemotron** (hosted on build.nvidia.com) as the reasoning model.
 
 **Do not use this skill when:**
-- You need the Omega call, windowing or the KNN library — that's [`atai-newton-omega-model`](../atai-newton-omega-model/SKILL.md) (and [`atai-newton-omega-model-data-prep`](../atai-newton-omega-model-data-prep/SKILL.md) before it). This skill assumes those work.
-- You want Newton's own reasoning model on `/query` — that's [`atai-newton-fusion-model`](../atai-newton-fusion-model/SKILL.md).
+- You need the Omega call, windowing or the KNN library — that's [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md) (and [`atai-newton-omega-model-data-prep`](../atai-newton-omega-model-data-prep/SKILL.md) before it). This skill assumes those work.
+- You want Newton's own reasoning model (Newton C 2.6 or Fusion 1.0) to write the text — that's [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md).
+
+## The Omega side — Inference API
+
+Omega runs as **Newton Omega 1.5** (`omega-embedding`) on the Inference API. Open a session that fixes the window length, send each window with **all its channels in one query**, and get one 768-d vector per channel back:
+
+```
+POST {API_BASE}/inference/sessions                {"model": "omega-embedding", "values": {"window_size": 256, "step_size": 256}}
+POST {API_BASE}/inference/sessions/{id}/query     {"model": "omega-embedding", "query": "", "events": [{"type": "data.numeric_array", "event_data": {"contents": [[...], [...]]}}]}
+POST {API_BASE}/inference/sessions/{id}/cancel    when done
+```
+
+`OmegaSession` in [`_common.py`](references/_common.py) wraps this: it opens the session, reopens it on HTTP 409 `session_not_running`, and cancels it on exit. Everything else about the call — window length, the shared scaler, the 2 MiB request cap, session limits — is in [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
+
+- **Accounts:** the free trial (`try.archetypeai.app`) doesn't serve `omega-embedding`; you need a production account.
+- **Omega 1.4 on the Direct Query API** (`OmegaEncoder::omega_embeddings_1_4`, one `/api/lens/query` per channel) still works with the Nemotron half unchanged: swap the Omega calls for the ones in [`atai-newton-omega-model`](../atai-newton-omega-model/SKILL.md). The two versions' embeddings aren't comparable, so rebuild the n-shot library when you switch. Nemotron never sees embeddings, so its prompts and validation don't change.
 
 ## The split: what Nemotron sees
 
@@ -65,7 +80,7 @@ OpenAI-compatible, so any OpenAI client works with `base_url=https://integrate.a
 
 ```json
 {
-  "model": "nvidia/nemotron-3-super-120b-a12b",
+  "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
   "messages": [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}],
   "temperature": 0.2,
   "max_tokens": 800,
@@ -74,9 +89,9 @@ OpenAI-compatible, so any OpenAI client works with `base_url=https://integrate.a
 ```
 
 - **Key:** create one at https://build.nvidia.com/settings/api-keys (free NVIDIA Developer Program). An **NGC key** — the one used to pull NVIDIA containers — also starts with `nvapi-` but returns **403** on every hosted model.
-- **Model:** `nvidia/nemotron-3-super-120b-a12b` is the default here (~0.4 s for a short reply with reasoning off, ~1–2 s for a brief). Override with `NEMOTRON_MODEL`.
+- **Model:** `nvidia/nemotron-3.5-super-vl-120b-a12b` is the default here (~0.5 s for a short reply with reasoning off, ~2–3 s for a brief). Override with `NEMOTRON_MODEL`. On the bearing brief (2026-12-01, two runs each) it was the only current model that returned valid JSON and read the numbers correctly both times: `nemotron-3.5-lightning-30b-a3b` returned malformed JSON once and misread a peak value, and `nemotron-3.5-bolt-e4b` said the crest factor rose when it fell.
 - **Reasoning off:** Nemotron 3 switches its reasoning trace off through `chat_template_kwargs: {"enable_thinking": false}`. A `/no_think` line in the system prompt is **ignored** — measured: 42 reasoning tokens with `/no_think`, 0 with the template flag.
-- **Models get retired.** `nvidia/nvidia-nemotron-nano-9b-v2` returns **410 Gone** since 2026-08-26. Some listed models also return **404** for a given account. Run `check_nemotron.py` before you build.
+- **Models get retired.** `nvidia/nemotron-3-super-120b-a12b`, this skill's earlier default, returns **410 Gone** since 2026-10-03, and `nvidia/nvidia-nemotron-nano-9b-v2` since 2026-08-26. Some listed models also return **404** for a given account. Run `check_nemotron.py` before you build.
 - **Free tier:** about 40 requests/minute, for development and prototyping. Cache (below) and you'll stay far under it.
 - **Diagnostics that don't prove anything:** `GET /v1/models` needs no key, and a retired model returns 410 before the key is checked — neither tells you the key works. Only a successful chat call does.
 
@@ -111,29 +126,30 @@ Nemotron output is a suggestion; treat it as untrusted input.
 - **Cache per anomaly signature** — the set of flagged stages (`"P2,P3"`) or `(turbine, window_start)`. A repeat returns instantly, and the free-tier rate limit stops mattering.
 - **Don't block the sensing loop.** Submit the Nemotron call to a thread pool / async task and attach the result to the alert when it arrives (the turbine demo streams a separate `nemotron_brief` SSE event keyed by turbine + window).
 - **Server-side only.** Never ship `NVIDIA_API_KEY` (or `ATAI_API_KEY`) to the browser.
+- **One Omega session for the app.** Open it on first use, reuse it for every window, and cancel it on shutdown; each org can hold 16 open sessions per model.
 
 ## Worked example — bearing sample
 
-[`explain_knn.py`](references/explain_knn.py) runs the whole pattern on the bundled NASA IMS bearing data: 14-window KNN library (56 Omega calls), two held-out windows, a brief for the degraded one. Measured output:
+[`explain_knn.py`](references/explain_knn.py) runs the whole pattern on the bundled NASA IMS bearing data: a 14-window KNN library (one Omega session at `window_size` 256, one query per window), two held-out windows, and a brief for the degraded one. Measured on staging (2026-12-01, Omega 1.5 and `nemotron-3.5-super-vl-120b-a12b`; ~7 s end to end, the same verdicts in two runs):
 
 ```
 window rows 0–255: healthy  votes={'healthy': 2, 'degraded': 1}
   healthy — no brief requested
 
-window rows 256–511: degraded  votes={'degraded': 3}
-  Nemotron brief (1.2 s):
+window rows 256–511: degraded  votes={'healthy': 1, 'degraded': 2}
+  Nemotron brief (1.4 s):
   {
-    "observation": "Bearing 1 shows elevated std (0.133 vs 0.074), rms (0.134 vs 0.074), peak (0.471 vs 0.361)…",
-    "likely_cause": "Consistent with early-stage bearing degradation in bearing 1, indicated by increased vibration energy and impulsiveness.",
-    "checks": ["Inspect bearing 1 for spalling or surface damage.", "Check lubrication and mounting of bearing 1.", "Verify accelerometer coupling on bearing 1."]
+    "observation": "Bearing 1 RMS rose from 0.074 to 0.134 g while crest factor fell from 4.88 to 3.51; other bearings show smaller RMS increases and lower crest factors.",
+    "likely_cause": "Consistent with developing bearing wear raising broadband vibration and reducing impulsive impacts, most severe on bearing 1.",
+    "checks": ["Inspect bearing 1 time waveform and spectrum for bearing defect frequencies", "Compare temperature and lubrication condition across all four bearings"]
   }
 ```
 
-Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked it from the statistics alone. Note the slip, too: it says "impulsiveness" although the crest factor *fell*. That is why the cause is framed as a hypothesis and the numbers are shown next to it.
+Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked it from the statistics alone. The wording still varies between runs: a second run called the wear "distributed" across all bearings. That is why the cause is framed as a hypothesis and the numbers are shown next to it. The earlier default model said "impulsiveness" here although the crest factor *fell*; check a new model's briefs against the numbers before switching.
 
 ## Worked demos
 
-Two full apps built with this skill. Start from the key files — they're short and self-contained.
+Two full apps built with this skill. Start from the key files — they're short and self-contained. Both still run their Omega side on Omega 1.4 and the Direct Query API; their Nemotron side is exactly this skill's.
 
 | Demo | Omega side | Nemotron side | Key files |
 |---|---|---|---|
@@ -159,12 +175,13 @@ cp skills/atai-newton-omega-nvidia-nemotron/references/.env.example .env
 
 cd skills/atai-newton-omega-nvidia-nemotron/references
 python check_nemotron.py   # key + model preflight (lists models, one call, reasoning tokens)
-python explain_knn.py      # Omega + KNN + Nemotron brief on the bearing sample (~25 s)
+python explain_knn.py      # Omega + KNN + Nemotron brief on the bearing sample
 ```
 
 ## Common Pitfalls
 
 - **Sending embeddings to the LLM.** It can't read them. Send verdicts and statistics.
+- **Mixing Omega versions.** Omega 1.4 and 1.5 vectors aren't comparable; a library built with one can't classify windows embedded with the other.
 - **NGC key instead of a build.nvidia.com key.** Both start with `nvapi-`; only the latter calls hosted models (403 otherwise).
 - **`/no_think` on Nemotron 3.** Ignored — use `chat_template_kwargs: {"enable_thinking": false}`.
 - **Hard-coding a model that later retires.** Keep the id in `NEMOTRON_MODEL` and run `check_nemotron.py` when calls start returning 410.
@@ -178,7 +195,7 @@ python explain_knn.py      # Omega + KNN + Nemotron brief on the bearing sample 
 skills/atai-newton-omega-nvidia-nemotron/
 ├── SKILL.md                  ← this file
 ├── references/
-│   ├── _common.py            ← Omega embed helpers + Nemotron chat (stdlib), parse/validate, window stats, brief
+│   ├── _common.py            ← Omega 1.5 session (OmegaSession) + Nemotron chat (stdlib), parse/validate, window stats, brief
 │   ├── check_nemotron.py     ← preflight: list models, one call, latency + reasoning tokens, error hints
 │   ├── explain_knn.py        ← Omega + KNN + Nemotron brief on the bearing sample
 │   ├── requirements.txt

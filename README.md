@@ -192,13 +192,6 @@ Video (.mp4):  Upload file → POST /api/lens/query + max_frames ─────
 Video frames:  POST /api/lens/query (frames + query_metadata) ──────► response
 ```
 
-**Integrations** reuse the Direct Query API for the Newton side and call the partner model on its own API — for Nemotron, NVIDIA's hosted `https://integrate.api.nvidia.com/v1/chat/completions`, with its own `NVIDIA_API_KEY`:
-
-```
-Omega:     POST /api/lens/query per channel ──► embeddings ──► local KNN ──► verdict
-Nemotron:  verdict + window stats ──► POST chat/completions ──► validated brief
-```
-
 **Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline (`atai-newton-fusion-inference-api`):
 
 ```
@@ -207,6 +200,13 @@ Omega 1.5: POST /api/inference/sessions (window_size) ──► POST .../session
 
 Text / video:  POST /api/inference/query (file_ids: ["base64:<mp4>"]) ──────────────► response
 Image / video: POST /api/inference/chat/completions or /responses (data URIs) ──────► response
+```
+
+**Integrations** use the Inference API for the Newton side and call the partner model on its own API — for Nemotron, NVIDIA's hosted `https://integrate.api.nvidia.com/v1/chat/completions`, with its own `NVIDIA_API_KEY`:
+
+```
+Omega 1.5: POST /api/inference/sessions/{id}/query per window ──► embeddings ──► local KNN ──► verdict
+Nemotron:  verdict + window stats ──► POST chat/completions ──► validated brief
 ```
 
 **Agents — the Agents API, on Agent Lifecycle 2.0.** Everything lives in a project: you copy a platform blueprint into it, package it, deploy the package, and run sessions on the deployment; the model runs server-side. (Bundles and agent instances, the earlier flow, are gone on production.)
