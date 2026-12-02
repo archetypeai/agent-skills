@@ -1,7 +1,7 @@
 # Sample data: one episode of an air-handling unit
 
 One detection, ready to send: two hours of air-handling unit AHU1 when the Label-Free Anomaly
-Discovery agent (`od`) ranked it the most unusual stretch of the unit's six months, an ordinary
+Discovery Agent (blueprint `od`) ranked it the most unusual stretch of the unit's six months, an ordinary
 two hours of the same unit as the reference, and the context.
 
 | file | what |

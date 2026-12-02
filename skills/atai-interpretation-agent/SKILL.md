@@ -21,8 +21,8 @@ description: >
 
 # Interpretation Agent: why does this window stand out?
 
-A detector has flagged a window of sensor data: `od` scored it unusual, or OSM called it a
-fault state. The Interpretation Agent (blueprint key `interpretation-agent`) answers: **what
+A detector has flagged a window of sensor data: the Label-Free Anomaly Discovery Agent scored it
+unusual, or the Operational State Monitoring Agent called it a fault state. The Interpretation Agent (blueprint key `interpretation-agent`) answers: **what
 is going on in this window, in words, measured against normal operation?**
 
 It doesn't detect. It takes the detection as given: the window, the predicted state, and the
@@ -229,7 +229,7 @@ chosen**:
 3. Send the **top N per asset** (a review budget: what a person will read), and for each only
    its **highest-scoring window**, where it differs most from the rest.
 
-On the quickstarts: `od` flagged 542 two-hour windows in 269 episodes across four
+On the quickstarts: the Label-Free Anomaly Discovery Agent flagged 542 two-hour windows in 269 episodes across four
 air-handling units, and 20 were sent (top 5 per unit); on the compressor, 100 hours in 21
 episodes, and 9 were sent (top 3 per file). Both reported air leaks were in the top 3 of
 their file.
@@ -317,7 +317,7 @@ skills/atai-interpretation-agent/
 
 Run the tests: `python -m pytest skills/atai-interpretation-agent/tests -v`.
 
-Worked examples, with Label-Free Anomaly Discovery (`od`) in front, end to end:
+Worked examples, with the Label-Free Anomaly Discovery Agent (blueprint `od`) in front, end to end:
 - [interpretation-agent-example-ctu-ahu-quickstart](https://github.com/archetypeai/interpretation-agent-example-ctu-ahu-quickstart):
   four air-handling units, six months, induced faults; 20 episodes explained and graded
 - [interpretation-agent-example-metropt-quickstart](https://github.com/archetypeai/interpretation-agent-example-metropt-quickstart):
