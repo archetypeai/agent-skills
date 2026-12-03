@@ -12,7 +12,8 @@ it. Per file, for each event inside it:
 - the ranks the event's windows reached, and how many od flagged;
 - the first flag from `--lead-h` hours before the event's start to its end: an event
   often builds before anyone records it, so a flag shortly before counts as early.
-Then each episode from review.py as matching an event or not. "Not recorded" is not the
+Then whether each event is among the episodes review.py put in front of a person (its
+--top, or its --episodes-per-week budget), and each episode as matching an event or not. "Not recorded" is not the
 same as a false alarm: records list what someone noticed, not every unusual stretch.
 Writes <out>/grade/grade.json.
 """
@@ -81,11 +82,18 @@ def main(argv=None) -> int:
         for ep in review.get(name, []):
             match = [e["name"] for e in inside if ep["end_epoch"] >= e["start"] - lead and ep["start_epoch"] <= e["end"]]
             fr["episodes"].append({**{k: ep[k] for k in ("rank", "start", "end", "windows", "peak")},
-                                   "event": match[0] if match else None})
+                                   "reviewed": ep.get("reviewed", True), "event": match[0] if match else None})
+        shown = [x for x in fr["episodes"] if x["reviewed"]]
+        for row in fr["events"]:
+            ks = [x["rank"] for x in shown if x["event"] == row["event"]]
+            row["reviewed_as"] = ks[0] if ks else None
+            if fr["episodes"]:
+                print(f"  {row['event']}: " + (f"in the review list, as episode {ks[0]} of {len(shown)}" if ks
+                                               else f"not in the review list ({len(shown)} episodes)"))
         if fr["episodes"]:
             n_hit = sum(x["event"] is not None for x in fr["episodes"])
             print(f"  episodes: {len(fr['episodes'])}, {n_hit} match a known event, {len(fr['episodes']) - n_hit} not recorded")
-            for x in fr["episodes"][:5]:
+            for x in shown:
                 print(f"    {x['rank']}. {x['start']}  {x['windows']:3d} windows  peak {x['peak']:.2f}  "
                       f"{x['event'] or 'not recorded'}")
         result["files"][name] = fr

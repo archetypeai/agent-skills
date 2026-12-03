@@ -7,7 +7,8 @@ description: >
   every window of a file against the file's other windows (Omega 1.5 embeddings + per-channel
   statistics, Local Outlier Factor fitted on that same file) and returns a score and a label
   per window: no reference data, no labels, nothing trained ahead of time. Covers the calls,
-  the four values to set, choosing the window and reading the threshold without labels,
+  the four values to set, choosing the window, where `od` draws the line (`contamination`)
+  and setting it for a review budget without labels,
   the output schema and its checks, turning scores into episodes a person can review,
   grading against maintenance records when they exist, cleanup, and measured platform
   behaviour. Use when the user has a batch of unlabeled sensor data, no known-good period,
@@ -96,6 +97,7 @@ pip install -r requirements.txt                 # numpy, pandas; the API calls u
 cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
 python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
 python review.py --out out                      # episodes, described from the data
+python review.py --out out --episodes-per-week 1   # or: a review budget, and the contamination to pin it
 python grade.py --out out --events sample_data/known_events.csv     # only if records exist
 python cleanup.py --out out                     # list; --yes to delete
 ```
@@ -112,14 +114,14 @@ file, and downloads each output until it has a row for every window of its input
 resumes, and replaces what can't finish: a failed package is deleted and built again, and a
 session that failed, or whose output stayed short for 10 minutes, is ended and gets a new
 one; the other files go on meanwhile. `--rerun` sends the files again. `--channels`, `--step`, `--timestamp-col` and
-`--values '{"threshold": 2.0}'` set the rest. Changing values needs a new `--out` (and
+`--values '{"contamination": 0.013}'` set the rest. Changing values needs a new `--out` (and
 `--key`): a blueprint keeps the values it was copied with.
 
 **Expect, on the sample** (production, 2026-11-12; ~30–45 s):
 
 ```
 14:42:00 metropt3_2020-07-08_2020-07-16.csv: uploaded od-metropt3_…-20261109T224159Z.csv, session ses_…
-14:42:41 metropt3_2020-07-08_2020-07-16.csv: 156 windows, 14 invalid (cross a gap), 12 over the threshold; 41 s
+14:42:41 metropt3_2020-07-08_2020-07-16.csv: 156 windows, 14 invalid (cross a gap), 12 labelled anomaly; 41 s
 ```
 
 ## The output
@@ -133,8 +135,9 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score
 
 - `anomaly_score`: the LOF score. **1.0 is "as dense as its neighbours"**; real scores sit
   just above 1 and the useful range is narrow, with a long tail.
-- `predicted_label`: `anomaly` when the score is over `threshold` (default 1.5), else
-  `normal`. It adds nothing the score lacks.
+- `predicted_label`: `anomaly` when the score is over the line `contamination` draws (by
+  default a score of 1.5; [below](#where-od-draws-the-line-contamination)), else `normal`.
+  It adds nothing the score lacks.
 - `invalid`: the string `"true"` / `"false"`. A window whose sample spacing varies by more
   than 5% (it crosses a gap in the data) is invalid, has no score, and is left out of the
   fit. Here 14 of 156 windows (9%), from the train being out of service.
@@ -155,7 +158,7 @@ Set four values; leave the rest at `od`'s defaults.
 | `window_size` | **shorter than the events of interest, longer than the machine's own rhythm.** A window longer than an event dilutes it; one shorter than a cycle makes ordinary windows look odd. 16–1,024 samples (Omega's range) |
 | `step_size` | equal to the window: each stretch scored once, windows independent for LOF |
 
-`od`'s defaults: `threshold` 1.5; K = 20% of the file's valid windows (at least 5, at most
+`od`'s defaults: `contamination` `"auto"` (a score over 1.5 is `anomaly`); K = 20% of the file's valid windows (at least 5, at most
 100, never over a third); L1 distance; Omega 1.5 embeddings reduced to 5 components per
 channel plus 7 statistics per channel (mean, std, range, min, max, slope, median); a window
 invalid when its spacing varies over 5%.
@@ -172,19 +175,51 @@ On the sample: one-hour windows (360 rows at 10 s). The compressor starts every 
 and runs ~9 min, so an hour holds two to three cycles; the reported leaks last 4.5 hours
 to two days.
 
-## The threshold
+## Where `od` draws the line: `contamination`
 
 Read the output as a **ranking**: `od` always finds something, because every file has a
-least-typical stretch. AUROC and the order of episodes don't depend on the threshold; the
-threshold only decides which windows are labelled `anomaly`.
+least-typical stretch. AUROC and the order of episodes don't depend on where the line is;
+the line only decides which windows are labelled `anomaly`.
 
-- **1.5 (the default) means "worth a look", not "an anomaly".** On three weeks of the
-  compressor it flagged 5–15% of each file's hours, including in a file with no reported
-  failure.
-- **Without labels**, set it by what a person can review: the top N episodes, or the top x%
-  of windows (a review budget); or above the highest score of a period you know was
-  normal.
-- **After review**, people's verdicts are labels: set it then.
+**`od` has no `threshold` value.** A copy that sets one is refused (`400: … has no value
+named threshold`). The line comes from `contamination`, a setting of the Local Outlier
+Factor inside `od` (scikit-learn's name): the share of the data you expect to be anomalies.
+It moves the line; the scores stay the same.
+
+| `contamination` | where the line is | on three weeks of the compressor |
+|---|---|---|
+| `"auto"` (default) | a fixed score of 1.5 | 5–15% of each file's hours flagged, including in a file with no reported failure: "worth a look", not "an anomaly" |
+| a number, e.g. `0.013` | the score that leaves that share of the file's valid windows above it | the top 1.3% of each file's hours, about 5 a file, at a score of 2.9–4.2 |
+
+`od` fits a new detector on each file, so a number applies per file: "the 1.3% least
+ordinary windows of every file". It is not a claim that 1.3% of the data is faulty, and
+it flags its share whatever the file holds: a quiet stretch still gets its 1.3%, one with
+a long fault gets no more. With `"auto"` the count follows the scores.
+
+**Without labels, set it by what a person can review,** as episodes a week (a review
+budget):
+
+1. **In post-processing:** `review.py --episodes-per-week N` keeps that many of the
+   top-ranked episodes per file and leaves the agent as it is. On the
+   [quickstart](https://github.com/archetypeai/label-free-anomaly-discovery-agent-example-metropt-quickstart)'s
+   three files, 1 a week lists 9 of 21 episodes and both reported leaks.
+2. **In the agent:** the same command prints the `contamination` that would have made
+   `od` itself label to the budget on these files. Pass it to `discover.py --values
+   '{"contamination": …}'` with a new `--out` and `--key` for the **next** files, and
+   count their episodes against the budget: a share fixes how many windows are labelled,
+   not how many episodes they make.
+
+   ```
+   to have od label to this budget: contamination 0.013 (the top 1.3% of each file's windows) gives 9 episodes here, of the 9 the budget allows;
+     pin it for the next files with discover.py --values '{"contamination": 0.013}' and a new --out and --key, then check it
+   ```
+
+   On the quickstart (production, 2026-12-03), 0.013 chosen on three files and pinned
+   did label the next three weeks at exactly their top 1.3% (every label matching), but
+   those 5 hours were 5 separate episodes, 1.67 a week against 1: **not held**. Set it on
+   more weeks, or leave margin (the share for half the budget gave 2 episodes there).
+
+**After review**, people's verdicts are labels: set it then.
 
 ## Turning scores into episodes (not part of the agent)
 
@@ -212,13 +247,15 @@ two are pressure swings in the panel and reservoirs.
 
 When you have maintenance reports, work orders or a shift log, `grade.py` compares:
 per known event, the AUROC of its windows against the rest, their ranks, how many were
-flagged, and the first flag from `--lead-h` (24) hours before its start; then each episode
-as matching an event or not. The records never go to the agent.
+flagged, and the first flag from `--lead-h` (24) hours before its start; whether it is
+among the episodes `review.py` listed (its `--top`, or its budget); then each episode as
+matching an event or not. The records never go to the agent.
 
 **Expect, on the sample:**
 
 ```
   leak #4 (air leak) (2020-07-15 14:30 .. 2020-07-15 19:00): 5 windows; AUROC 0.955; ranks [1, 2, 5, 6, 32]; 4/5 flagged; first flag 0.7 h before its start
+  leak #4 (air leak): in the review list, as episode 1 of 5
   episodes: 6, 2 match a known event, 4 not recorded
 ```
 
@@ -236,8 +273,10 @@ Production, 2026-11-12, developer key (and an earlier run, with the same results
 - **`GET /agents/blueprints/od` returns the blueprint**, with its values and defaults:
   the place to check what can be set. A 404 on every call usually means `/api` twice in the
   URL (an endpoint that already ends in `/api`, plus the client's own).
-- **The copy takes the values** (`overrides.values`); per the API reference, a key that
-  isn't one of `od`'s values is a 400.
+- **The copy takes the values** (`overrides.values`); a key that isn't one of `od`'s
+  values is a 400: `threshold` is one (`has no value named threshold`, 2026-12-03).
+- **`contamination` as a number labels the file's own top share:** on 338 valid hours at
+  0.013, every label was the score against the file's 98.7th percentile (2026-12-03).
 - **Packages build in seconds; a batch deployment is `ready` at once**, and one deployment
   serves any number of sessions.
 - **Follow a session's `status`** (`pending → running → completed | failed | cancelled`),
@@ -274,7 +313,7 @@ skills/atai-label-free-anomaly-discovery-agent/
 │   ├── requirements.txt     numpy, pandas
 │   ├── od_api.py            the Lifecycle 2.0 calls, standard library only
 │   ├── discover.py          project → copy of od → package → batch deployment → a session per file
-│   ├── review.py            flagged windows → episodes, described from the data (post-processing)
+│   ├── review.py            flagged windows → episodes, described from the data; a review budget (post-processing)
 │   ├── grade.py             episodes and scores against known events (evaluation)
 │   ├── cleanup.py           delete what discover.py made
 │   └── sample_data/         nine days of MetroPT-3 (CC BY 4.0), prepared; one known event

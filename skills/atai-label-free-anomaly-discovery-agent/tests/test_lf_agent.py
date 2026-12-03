@@ -26,8 +26,8 @@ SAMPLE = Path(REF) / "sample_data" / "metropt3_2020-07-08_2020-07-16.csv"
 def test_values_default_to_every_column_and_no_overlap():
     v = discover.build_values(["timestamp", "a", "b"], "timestamp", None, 360, None, {})
     assert v == {"timestamp_column": "timestamp", "data_columns": ["a", "b"], "window_size": 360, "step_size": 360}
-    v = discover.build_values(["t", "a", "b"], "t", "b", 64, 32, {"threshold": 2.0})
-    assert v["data_columns"] == ["b"] and v["step_size"] == 32 and v["threshold"] == 2.0
+    v = discover.build_values(["t", "a", "b"], "t", "b", 64, 32, {"contamination": 0.01})
+    assert v["data_columns"] == ["b"] and v["step_size"] == 32 and v["contamination"] == 0.01
 
 
 @pytest.mark.parametrize("header,ts,chans,window", [
@@ -210,6 +210,35 @@ def test_review_and_grade_on_a_synthetic_run(tmp_path, capsys):
     g = json.loads((out / "grade" / "grade.json").read_text())["files"]["in.csv"]
     assert g["events"][0]["auroc"] == 1.0 and g["events"][0]["flagged"] == 3
     assert [e["event"] for e in g["episodes"]] == ["incident", None]
+
+
+def test_a_review_budget_keeps_the_top_episodes_and_names_a_contamination(tmp_path, capsys):
+    n, w = 336, 6                                    # two weeks of 1 h windows (6 rows at 600 s)
+    t = 1_600_000_000 + np.arange(n * w) * 600
+    src = tmp_path / "in.csv"
+    pd.DataFrame({"timestamp": t, "a": np.random.default_rng(1).normal(0, 1, n * w)}).to_csv(src, index=False)
+    scores = np.full(n, 1.0) + np.arange(n) * 1e-4
+    for k, i in enumerate((20, 80, 140, 200)):       # four separate flagged hours, the first highest
+        scores[i] = 5.0 - k
+    o = scored(scores > 1.5, scores)
+    o["start_timestamp"] = t[::w].astype(float)
+    o["finish_timestamp"] = t[w - 1::w].astype(float)
+    out = tmp_path / "out"
+    (out / "discover").mkdir(parents=True)
+    o.to_csv(out / "discover" / "od-in.csv", index=False)
+    (out / "discover_state.json").write_text(json.dumps({
+        "values": {"timestamp_column": "timestamp", "data_columns": ["a"], "window_size": w, "step_size": w},
+        "runs": {str(src): {"output": str(out / "discover" / "od-in.csv")}}}))
+    assert review.main(["--out", str(out), "--episodes-per-week", "1"]) == 0
+    eps = json.loads((out / "review" / "review.json").read_text())["in.csv"]
+    assert [e["reviewed"] for e in eps] == [True, True, False, False]    # 1 a week over 2 weeks
+    out_text = capsys.readouterr().out
+    assert "contamination 0.005 " in out_text and "gives 2 episodes" in out_text   # the top 2 hours
+    ev = tmp_path / "events.csv"
+    pd.DataFrame({"name": ["late"], "start": [t[200 * w]], "end": [t[201 * w - 1]]}).to_csv(ev, index=False)
+    assert grade.main(["--out", str(out), "--events", str(ev)]) == 0
+    g = json.loads((out / "grade" / "grade.json").read_text())["files"]["in.csv"]
+    assert g["events"][0]["reviewed_as"] is None and "not in the review list" in capsys.readouterr().out
 
 
 def test_sample_is_a_valid_od_input():

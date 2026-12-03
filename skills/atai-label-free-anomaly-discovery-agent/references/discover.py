@@ -11,7 +11,8 @@ Agent Lifecycle 2.0, every object in one project:
                    (default: every column but the timestamp), window_size and step_size
                    (default step = window: no overlap), and any `--values` JSON. The rest
                    is od's default: Omega 1.5 + 7 statistics per channel, per-channel PCA 5,
-                   LOF (L1) with K = 20% of the file's windows, threshold 1.5.
+                   LOF (L1) with K = 20% of the file's windows, contamination "auto"
+                   (a window over 1.5 is labelled anomaly).
   3. package       the copy, its encoder resolved once
   4. deployment    kind `batch`
   5. sessions      one per file; od fits LOF on that file's valid windows and scores them
@@ -136,7 +137,7 @@ def main(argv=None) -> int:
     ap.add_argument("--step", type=int, help="step_size in rows (default: the window, no overlap)")
     ap.add_argument("--timestamp-col", default="timestamp")
     ap.add_argument("--channels", help="comma-separated (default: every column but the timestamp)")
-    ap.add_argument("--values", default="{}", help='more od values as JSON, e.g. \'{"threshold": 2.0}\'')
+    ap.add_argument("--values", default="{}", help='more od values as JSON, e.g. \'{"contamination": 0.013}\'')
     ap.add_argument("--project", default="Label-Free Anomaly Discovery")
     ap.add_argument("--key", default="od-lfad", help="the copy's blueprint key, unique in the project")
     ap.add_argument("--out", type=Path, default=Path("out"))
@@ -209,7 +210,7 @@ def main(argv=None) -> int:
         o = pd.read_csv(out)
         inv = o.invalid.astype(str).str.lower().eq("true")
         log(f"{src.name}: {len(o)} windows, {int(inv.sum())} invalid (cross a gap), "
-            f"{int((o.predicted_label == 'anomaly').sum())} over the threshold; {time.time() - t0:.0f} s -> {out}")
+            f"{int((o.predicted_label == 'anomaly').sum())} labelled anomaly; {time.time() - t0:.0f} s -> {out}")
         state_path.write_text(json.dumps(st, indent=1))
     if missing:
         log(f"{len(missing)} file(s) without a complete output ({', '.join(missing)}): rerun to start new sessions")
