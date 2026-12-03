@@ -117,7 +117,7 @@ one; the other files go on meanwhile. `--rerun` sends the files again. `--channe
 `--values '{"contamination": 0.013}'` set the rest. Changing values needs a new `--out` (and
 `--key`): a blueprint keeps the values it was copied with.
 
-**Expect, on the sample** (production, 2026-11-12; ~30–45 s):
+**Expect, on the sample** (production, 2026-11-12 and 2026-12-03; ~30 s–2.5 min):
 
 ```
 14:42:00 metropt3_2020-07-08_2020-07-16.csv: uploaded od-metropt3_…-20261109T224159Z.csv, session ses_…
@@ -281,7 +281,7 @@ Production, 2026-11-12, developer key (and an earlier run, with the same results
   serves any number of sessions.
 - **Follow a session's `status`** (`pending → running → completed | failed | cancelled`),
   with `error` set on failure; `completed` doesn't mean the output is whole, so `discover.py`
-  checks it has a row for every window and downloads again until it does. ~20–50 s per file of ~150–400 one-hour windows
+  checks it has a row for every window and downloads again until it does. ~20 s–2.5 min per file of ~150–400 one-hour windows
   (~150,000 rows × 7 channels).
 - **Reruns agree:** the same label on every window, scores within ~4×10⁻⁶ (sometimes
   byte-identical).

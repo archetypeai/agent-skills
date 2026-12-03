@@ -143,7 +143,7 @@ def main(argv=None) -> int:
             print(f"\nno contamination keeps od under {a.episodes_per_week:g} episodes a week on these files")
         else:
             print(f"\nto have od label to this budget: contamination {c:g} (the top {c:.1%} of each file's windows) "
-                  f"gives {n} episodes here, of the {limit} the budget allows;\n  pin it for the next files with "
+                  f"gives {n} episode{'s' if n != 1 else ''} here, of the {limit} the budget allows;\n  pin it for the next files with "
                   f"discover.py --values '{{\"contamination\": {c:g}}}' and a new --out and --key, then check it")
     (a.out / "review").mkdir(parents=True, exist_ok=True)
     (a.out / "review" / "review.md").write_text("\n".join(md) + "\n")
