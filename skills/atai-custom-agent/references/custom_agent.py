@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build and run a custom agent (a blueprint you write from the platform's agent nodes)
-on Agent Lifecycle 2.0. Admin only on production: blueprint creation needs the admin role.
+on Agent Lifecycle 2.0. Needs a Developer or Admin key in a project you can modify.
 
     python custom_agent.py registry                       # node keys + ports
     python custom_agent.py registry OmegaEncoderNode      # one node: contract, config schema, defaults

@@ -158,7 +158,7 @@ cp -r skills/* your-project/.claude/skills/
 /atai-omega-encoder-agent-data-prep                 # Recordings of a repeated operation -> role files, preflighted
 /atai-manual-generation-agent                       # Procedure video -> ordered, timestamped manual
 /atai-task-verification-agent                       # Recording + SOP -> per-step PASSED / FAILED / MISSING
-/atai-custom-agent                                  # Your own blueprint from existing agent nodes (admin only on prod)
+/atai-custom-agent                                  # Your own blueprint from existing agent nodes (Developer or Admin key)
 
 # Models — Direct Query API
 /atai-newton-omega-model-data-prep                  # Clean / split / featurize time-series before the Omega model
