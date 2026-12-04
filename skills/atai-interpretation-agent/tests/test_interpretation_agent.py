@@ -2,14 +2,15 @@
 
     pytest skills/atai-interpretation-agent/tests/ -v
 """
-import copy
 import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+from archetypeai import ApiError
 
 REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references")
 sys.path.insert(0, REF)
@@ -64,6 +65,14 @@ def test_records_refuse_bad_input(df, kw):
 def test_sample_request_passes_every_check():
     errs, warns = br.check(sample_body())
     assert errs == [] and warns == []
+
+
+def test_request_has_the_documented_shape():
+    doc = sample_body()["request"]
+    assert list(doc) == ["id", "detection", "context"]
+    assert list(doc["detection"]) == ["predicted_state", "window", "contributing_channels"]
+    assert list(doc["context"]) == ["sensor_metadata", "state_definitions", "references", "background_state"]
+    assert doc["detection"]["window"]["schema"]["timestamp"] == {"name": "time", "ty": "epoch_ms"}
 
 
 def test_background_defaults_to_the_only_reference():
@@ -190,35 +199,72 @@ def test_placeholder_key_is_refused(env, monkeypatch):
         ia_api.root()
 
 
-def test_ask_retries_busy_and_unavailable_only(monkeypatch):
-    calls = []
+def test_client_takes_the_key_from_dotenv(env, monkeypatch):
+    (env / ".env").write_text("ATAI_API_KEY=from-file\nATAI_API_ENDPOINT=https://file.example\n")
+    made = {}
 
-    def fake(method, path, body=None, **kw):
-        calls.append(path)
-        if len(calls) < 3:
-            raise SystemExit(f"POST {path} -> {429 if len(calls) == 1 else 503}: busy")
-        return {"response": {"data": {"text": "ok"}}}
-    monkeypatch.setattr(ia_api, "request", fake)
-    monkeypatch.setattr(ia_api.time, "sleep", lambda s: None)
-    assert ia_api.ask("ses_1", {})["response"]["data"]["text"] == "ok" and len(calls) == 3
+    class FakeClient:
+        def __init__(self, key, api_endpoint, client):
+            made.update(key=key, endpoint=api_endpoint, client=client)
+            self.agents = SimpleNamespace(sessions=SimpleNamespace(list=lambda limit: {"data": []}))
+    monkeypatch.setattr(ia_api, "ArchetypeAI", FakeClient)
+    monkeypatch.setattr(ia_api, "_CLIENT", None)
+    ia_api.client()
+    assert made == {"key": "from-file", "endpoint": "https://file.example/api", "client": "agent_skills"}
 
-    def bad(method, path, body=None, **kw):
-        raise SystemExit(f"POST {path} -> 400: invalid")
-    monkeypatch.setattr(ia_api, "request", bad)
-    with pytest.raises(SystemExit, match="400"):
-        ia_api.ask("ses_1", {})
+
+def test_not_found_reads_the_platform_error_code():
+    assert ia_api.not_found(ApiError({"errors": [{"code": "not_found", "message": "Session not found"}]}))
+    assert not ia_api.not_found(ApiError({"errors": [{"code": "conflict", "message": "in use"}]}))
+    assert not ia_api.not_found(ApiError("plain text"))
+
+
+def test_status_of_is_none_once_gone_and_raises_otherwise():
+    def get(oid):
+        raise ApiError({"errors": [{"code": "not_found" if oid == "gone" else "forbidden"}]})
+    assert ia_api.status_of(lambda oid: {"status": "ready"}, "x") == "ready"
+    assert ia_api.status_of(get, "gone") is None
+    with pytest.raises(ApiError):
+        ia_api.status_of(get, "other")
+
+
+def test_list_all_follows_the_cursor():
+    pages = {None: {"data": [1, 2], "has_more": True, "next_cursor": "c1"},
+             "c1": {"data": [3], "has_more": False}}
+    seen = []
+
+    def list_fn(limit, after, **filters):
+        seen.append((after, filters))
+        return pages[after]
+    assert ia_api.list_all(list_fn, project_id="prj_1") == [1, 2, 3]
+    assert seen == [(None, {"project_id": "prj_1"}), ("c1", {"project_id": "prj_1"})]
+
+
+def test_settled_stops_on_a_failed_object():
+    assert ia_api.settled({"status": "ready"}, {"ready"}, "x")["status"] == "ready"
+    with pytest.raises(SystemExit, match="no capacity"):
+        ia_api.settled({"status": "failed", "error": "no capacity"}, {"ready"}, "x")
 
 
 # --- cleanup -------------------------------------------------------------------
 
 def test_cleanup_plan_takes_every_deployment_of_the_package(monkeypatch):
-    lists = {"/agents/deployments?package_id=pkg_1": [{"id": "dpl_old", "package_id": "pkg_1"},
-                                                     {"id": "dpl_new", "package_id": "pkg_1"},
-                                                     {"id": "dpl_other", "package_id": "pkg_2"}],
-             "/agents/sessions?deployment_id=dpl_old": [{"id": "ses_a", "deployment_id": "dpl_old"}],
-             "/agents/sessions?deployment_id=dpl_new": []}
-    monkeypatch.setattr(ia_api, "list_all", lambda p: copy.deepcopy(lists.get(p, [])))
+    deployments = [{"id": "dpl_old", "package_id": "pkg_1"}, {"id": "dpl_new", "package_id": "pkg_1"},
+                   {"id": "dpl_other", "package_id": "pkg_2"}]
+    sessions = {"dpl_old": [{"id": "ses_a", "deployment_id": "dpl_old"}], "dpl_new": []}
+    page = lambda data: {"data": data, "has_more": False}  # noqa: E731
+    fake = SimpleNamespace(agents=SimpleNamespace(
+        deployments=SimpleNamespace(list=lambda limit, after, package_id: page(deployments)),
+        sessions=SimpleNamespace(list=lambda limit, after, deployment_id: page(sessions.get(deployment_id, [])))))
+    monkeypatch.setattr(ia_api, "client", lambda: fake)
     plan = cleanup.plan_for({"deployment": "dpl_new", "package": "pkg_1", "blueprint": "blp_1",
                              "project": "prj_1", "sessions": ["ses_b"]})
     assert plan == [("session", "ses_a"), ("session", "ses_b"), ("deployment", "dpl_new"),
                     ("deployment", "dpl_old"), ("package", "pkg_1"), ("blueprint", "blp_1"), ("project", "prj_1")]
+
+
+def test_gone_counts_an_object_already_deleted():
+    def delete(oid):
+        raise ApiError({"errors": [{"code": "not_found" if oid == "gone" else "conflict"}]})
+    assert cleanup.gone(lambda oid: {}, "x") and cleanup.gone(delete, "gone")
+    assert not cleanup.gone(delete, "held")

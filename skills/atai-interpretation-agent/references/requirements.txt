@@ -1,2 +1,3 @@
-# The API calls use only the standard library
+# The API calls go through the official Archetype AI python client
+archetypeai>=26.12.03.0
 pandas>=2.1
