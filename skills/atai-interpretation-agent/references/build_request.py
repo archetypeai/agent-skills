@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+from archetypeai import columnar_records, detection_request
 
 BODY = {"request", "max_wait_time_sec", "max_new_tokens", "temperature"}
 DOCUMENT = {"id", "origin", "detection", "context"}
@@ -58,32 +59,20 @@ def records(frame: pd.DataFrame, timestamp_col: str = "timestamp", channels: lis
         if v.isna().any():
             raise SystemExit(f"`{c}` has {int(v.isna().sum())} empty values: fill or drop those rows first")
         data[c] = [round(float(x), 4) for x in v]
-    return {"format": "columnar",
-            "schema": {"timestamp": {"name": "time", "ty": "epoch_ms"},
-                       "variates": [{"name": c, "dtype": "f32"} for c in channels]},
-            "timestamps": [int(x) for x in ms], "data": data}
+    return columnar_records([int(x) for x in ms], data, timestamp_name="time")
 
 
 def build(window: dict, context: dict, state: str, references: dict[str, dict] | None = None,
           background: str | None = None, contributing: list[str] | None = None,
           confidence: float | None = None, request_id: str | None = None) -> dict:
-    """The body of one POST /agents/sessions/{id}/query."""
+    """The body of one POST /agents/sessions/{id}/query, assembled by the client's detection_request."""
     references = references or {}
     if background is None and len(references) == 1:
         background = next(iter(references))
-    detection = {"predicted_state": state, "window": window}
-    if confidence is not None:
-        detection["confidence"] = confidence
-    if contributing:
-        detection["contributing_channels"] = contributing
-    ctx = {k: v for k, v in context.items() if k in ("sensor_metadata", "state_definitions")}
-    if references:
-        ctx["references"] = references
-    if background or context.get("background_state"):
-        ctx["background_state"] = background or context["background_state"]
-    doc = {"detection": detection, "context": ctx}
-    if request_id:
-        doc = {"id": request_id, **doc}
+    doc = detection_request(state, window, context.get("state_definitions") or {}, confidence=confidence,
+                            contributing_channels=contributing, references=references,
+                            background_state=background or context.get("background_state"),
+                            sensor_metadata=context.get("sensor_metadata"), id=request_id or None)
     return {"request": doc}
 
 

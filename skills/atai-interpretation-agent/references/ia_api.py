@@ -1,5 +1,5 @@
-"""A small standard-library client for the Agent Lifecycle 2.0 calls the Interpretation Agent
-scripts make.
+"""The Agent Lifecycle 2.0 calls the Interpretation Agent scripts make, on the official Archetype AI
+python client (https://github.com/archetypeai/python-client, `pip install archetypeai`).
 
 project -> copy of `interpretation-agent` -> package -> serving deployment -> one session ->
 a query per detection. Every object lives in the project.
@@ -12,17 +12,14 @@ key's last 4 characters and where each came from.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-TERMINAL_BAD = {"failed", "cancelled", "canceled", "stopped"}
+from archetypeai import ApiError, ArchetypeAI
+
 _LOADED = False
-_CHECKED = False
+_CLIENT: ArchetypeAI | None = None
 
 
 def find_dotenv(start: Path | None = None) -> Path | None:
@@ -62,116 +59,64 @@ def api() -> str:
     return root() + "/api"
 
 
-def _auth() -> dict:
-    """Auth plus X-Atai-Client, so the platform attributes these calls to the skills."""
-    return {"Authorization": f"Bearer {os.environ['ATAI_API_KEY']}", "X-Atai-Client": "agent_skills"}
+def client() -> ArchetypeAI:
+    """One client per run, tagged `agent_skills` so the platform attributes these calls to the skills.
 
-
-def check_key() -> None:
-    """One cheap call first, so a wrong key, endpoint or deployment says so plainly."""
-    global _CHECKED
-    if _CHECKED:
-        return
-    base = root()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(base + "/api/agents/sessions?limit=1", headers=_auth()),
-                                    timeout=60):
-            pass
-    except urllib.error.HTTPError as e:
-        hint = {401: "the key is not accepted there (wrong key, or a key for another deployment)",
-                403: "the key's account has no access there (an expired trial, or a missing role)",
-                404: "this deployment doesn't serve Agent Lifecycle 2.0 (/api/agents/sessions)"}
-        raise SystemExit(f"{base}: {e.code}, {hint.get(e.code, e.read()[:300].decode(errors='replace'))}. "
-                         "Check ATAI_API_KEY and ATAI_API_ENDPOINT in .env.")
-    _CHECKED = True
-
-
-def request(method: str, path: str, body=None, raw: bool = False, retries: int = 4,
-            idempotent: bool | None = None):
-    """One call; a 4xx raises SystemExit with the platform's message. GET, HEAD and DELETE
-    retry network errors and 5xx, and so do POSTs marked idempotent (cancel, stop); a create
-    POST never does, since a repeat could make a second object that nothing records."""
-    if not (method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent):
-        retries = 0
-    url = path if path.startswith("http") else api() + path
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {**_auth(), **({"Content-Type": "application/json"} if data else {})}
-    for attempt in range(retries + 1):
+    The first call checks the key with one cheap request, so a wrong key, endpoint or deployment
+    says so plainly."""
+    global _CLIENT
+    if _CLIENT is None:
+        endpoint = api()                                 # loads .env first, so the key is set below
+        c = ArchetypeAI(os.environ["ATAI_API_KEY"], api_endpoint=endpoint, client="agent_skills")
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, data, headers, method=method), timeout=120) as r:
-                b = r.read()
-                return b if raw else (json.loads(b) if b else {})
-        except urllib.error.HTTPError as e:
-            if e.code < 500 or attempt == retries:
-                raise SystemExit(f"{method} {path} -> {e.code}: {e.read()[:800].decode(errors='replace')}")
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == retries:
-                raise
-        time.sleep(2 ** attempt)
+            c.agents.sessions.list(limit=1)
+        except ApiError as e:
+            raise SystemExit(f"{root()}: {e}. The key is not accepted there (a wrong key, a key for another "
+                             "deployment, or an expired trial). Check ATAI_API_KEY and ATAI_API_ENDPOINT in .env.")
+        _CLIENT = c
+    return _CLIENT
 
 
-def wait(path: str, ok: set, every_s: int = 5, timeout_s: int = 1800, label: str = "") -> dict:
-    """Poll until `status` is in `ok`; stop on a terminal failure (a session carries `error`)."""
-    t0, last = time.time(), None
-    while time.time() - t0 < timeout_s:
-        obj = request("GET", path)
-        s = obj.get("status")
-        if s != last:
-            print(f"    {label or path.rsplit('/', 1)[-1]}: {s}", flush=True)
-            last = s
-        if s in ok:
-            return obj
-        if s in TERMINAL_BAD:
-            raise SystemExit(f"{path}: {s}: {json.dumps(obj.get('error') or obj)[:800]}")
-        time.sleep(every_s)
-    raise SystemExit(f"{path}: still {last} after {timeout_s} s")
+def not_found(e: ApiError) -> bool:
+    """The client's ApiError carries no HTTP status; the platform's error code says 404."""
+    return any(isinstance(x, dict) and x.get("code") == "not_found" for x in getattr(e, "errors", None) or [])
 
 
-def list_all(path: str) -> list:
-    """Every item of a paginated list; the cursor is opaque and passed back as is."""
-    items, after = [], ""
-    sep = "&" if "?" in path else "?"
-    while True:
-        page = request("GET", f"{path}{sep}limit=1000{after}")
-        items += page.get("data", [])
-        if not page.get("has_more"):
-            return items
-        after = f"&after={page['next_cursor']}"
-
-
-def find_project(name: str) -> str | None:
-    found = [p for p in list_all("/projects") if p["name"] == name]
-    return found[0]["id"] if found else None
-
-
-def status_of(path: str) -> str | None:
-    """An object's status, or None once it is gone (404)."""
+def status_of(get, object_id: str) -> str | None:
+    """An object's status, or None once it is gone; `get` is e.g. client().agents.sessions.get."""
     try:
-        return request("GET", path).get("status")
-    except SystemExit as e:
-        if " -> 404" in str(e):
+        return get(object_id).get("status")
+    except ApiError as e:
+        if not_found(e):
             return None
         raise
 
 
+def list_all(list_fn, **filters) -> list:
+    """Every item of a paginated list; the cursor is opaque and passed back as is."""
+    items, after = [], None
+    while True:
+        page = list_fn(limit=1000, after=after, **filters)
+        items += page.get("data", [])
+        if not page.get("has_more"):
+            return items
+        after = page["next_cursor"]
+
+
+def settled(obj: dict, ok: set, label: str) -> dict:
+    """Print where a client wait_until_* call left an object, and stop unless its status is in `ok`."""
+    print(f"    {label}: {obj.get('status')}", flush=True)
+    if obj.get("status") not in ok:
+        raise SystemExit(f"{label}: {obj.get('status')}: {obj.get('error') or obj}")
+    return obj
+
+
 def end_session(session_id: str) -> None:
     """Cancel a session still going, then delete it; one already gone counts as done."""
-    s = status_of(f"/agents/sessions/{session_id}")
+    sessions = client().agents.sessions
+    s = status_of(sessions.get, session_id)
     if s is None:
         return
     if s in {"pending", "running", "paused"}:
-        request("POST", f"/agents/sessions/{session_id}/cancel", {}, idempotent=True)
-    request("DELETE", f"/agents/sessions/{session_id}", raw=True)
-
-
-
-def ask(session_id: str, body: dict, tries: int = 6) -> dict:
-    """One query. A busy (429) or not-ready (503) answer is sent again after 5, 10, 20, 40,
-    80 s; any other error stops. A query is not idempotent, but an unanswered one made nothing."""
-    for attempt in range(tries):
-        try:
-            return request("POST", f"/agents/sessions/{session_id}/query", body, idempotent=False)
-        except SystemExit as e:
-            if not any(f" -> {c}" in str(e) for c in (429, 503)) or attempt == tries - 1:
-                raise
-            time.sleep(5 * 2 ** attempt)
+        sessions.cancel(session_id)
+    sessions.delete(session_id)

@@ -17,37 +17,40 @@ import json
 import sys
 from pathlib import Path
 
+from archetypeai import ApiError
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ia_api  # noqa: E402
 
 
-def gone(method: str, path: str, body=None) -> bool:
-    """Make a call; True when it worked or the object is already gone (404)."""
+def gone(call, object_id: str) -> bool:
+    """Make a call, e.g. client.agents.packages.delete; True when it worked or the object is already gone."""
     try:
-        ia_api.request(method, path, body, idempotent=True)   # only DELETE, cancel and stop come here
+        call(object_id)
         return True
-    except SystemExit as e:
-        if " -> 404" in str(e):
+    except ApiError as e:
+        if ia_api.not_found(e):
             return True
         print(f"    {e}")
         return False
 
 
-def listed(path: str) -> list:
+def listed(list_fn, **filters) -> list:
     try:
-        return ia_api.list_all(path)
-    except SystemExit:
+        return ia_api.list_all(list_fn, **filters)
+    except ApiError:
         return []
 
 
 def plan_for(st: dict) -> list[tuple[str, str]]:
+    agents = ia_api.client().agents
     deployments = {st["deployment"]} if st.get("deployment") else set()
     if st.get("package"):
-        deployments |= {d["id"] for d in listed(f"/agents/deployments?package_id={st['package']}")
+        deployments |= {d["id"] for d in listed(agents.deployments.list, package_id=st["package"])
                         if d.get("package_id", st["package"]) == st["package"]}
     sessions = set(st.get("sessions", []))
     for d in deployments:
-        sessions |= {s["id"] for s in listed(f"/agents/sessions?deployment_id={d}") if s.get("deployment_id", d) == d}
+        sessions |= {s["id"] for s in listed(agents.sessions.list, deployment_id=d) if s.get("deployment_id", d) == d}
     plan = [*(("session", s) for s in sorted(sessions)), *(("deployment", d) for d in sorted(deployments)),
             ("package", st.get("package")), ("blueprint", st.get("blueprint")), ("project", st.get("project"))]
     return [(k, v) for k, v in plan if v]
@@ -62,7 +65,8 @@ def main() -> int:
     if not state.exists():
         raise SystemExit(f"nothing to clean up: no {state}")
     st = json.loads(state.read_text())
-    ia_api.check_key()
+    client = ia_api.client()
+    agents = client.agents
     if st.get("endpoint") and st["endpoint"] != ia_api.root():
         raise SystemExit(f"{state} is for {st['endpoint']}, not {ia_api.root()}")
     plan = plan_for(st)
@@ -75,27 +79,27 @@ def main() -> int:
     ok = True
     for kind, oid in plan:
         if kind == "session":
-            if ia_api.status_of(f"/agents/sessions/{oid}") in {"pending", "running", "paused"}:
-                gone("POST", f"/agents/sessions/{oid}/cancel", {})
-            done = gone("DELETE", f"/agents/sessions/{oid}")
+            if ia_api.status_of(agents.sessions.get, oid) in {"pending", "running", "paused"}:
+                gone(agents.sessions.cancel, oid)
+            done = gone(agents.sessions.delete, oid)
         elif kind == "deployment":
-            if ia_api.status_of(f"/agents/deployments/{oid}") not in {None, "stopped", "failed"}:
-                gone("POST", f"/agents/deployments/{oid}/stop", {})
-            done = gone("DELETE", f"/agents/deployments/{oid}")
+            if ia_api.status_of(agents.deployments.get, oid) not in {None, "stopped", "failed"}:
+                gone(agents.deployments.stop, oid)
+            done = gone(agents.deployments.delete, oid)
         elif kind == "package":
-            done = gone("DELETE", f"/agents/packages/{oid}")
+            done = gone(agents.packages.delete, oid)
         elif kind == "blueprint":
-            done = gone("DELETE", f"/agents/blueprints/{oid}")
+            done = gone(agents.blueprints.delete, oid)
         else:
             try:
-                left = ia_api.request("GET", f"/agents/blueprints?project_id={oid}&limit=10")["data"]
-            except SystemExit as e:
+                left = agents.blueprints.list(project_id=oid, limit=10)["data"]
+            except ApiError as e:
                 print(f"    {e}")
                 left = None
             if left:
                 print(f"  kept    project {oid}: it still holds {len(left)} other blueprint(s)")
                 continue
-            done = left is not None and gone("DELETE", f"/projects/{oid}")
+            done = left is not None and gone(client.projects.delete, oid)
         print(f"  {'deleted' if done else 'FAILED '} {kind} {oid}")
         ok &= done
     if ok:
