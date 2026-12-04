@@ -50,9 +50,9 @@ blueprint.yaml ─► check ─► create (in a project) ─► copy with values
 >
 > | Example | Batch | Serving |
 > |---|---|---|
-> | `omega-embed-stats.yaml` on `synthetic_2ch_100hz.csv` | 15 windows in 46 s; identical to the SE Sandbox and staging (features equal, embedding cosine ≥ 0.9999996) | deployment ready in 6 s, 15/15 windows match batch, median 0.24 s / query |
-> | `omega-ad-custom.yaml` on the TEP roles: optimize → promote → eval | `delivery_01.csv`: 835 windows in 46 s, labels identical to staging | validation macro-F1 0.8417, test 0.7462, same as staging (Step 6) |
-> | `newton-c-video-summary(-batch).yaml` on `three_steps.mp4` | `-batch` variant: 368 s (C 2.6 download 2 min 36 s, load 44 s, on GPU), the same 3 timestamped steps as staging and the SE Sandbox | plain variant: deployment ready in 197 s, same 3 steps, 15.2 s / query |
+> | `omega-embed-stats.yaml` on `synthetic_2ch_100hz.csv` | 15 windows in 46 s; 768-d embedding and 3 statistics per channel | deployment ready in 6 s, 15/15 windows match batch, median 0.24 s / query |
+> | `omega-ad-custom.yaml` on the TEP roles: optimize → promote → eval | `delivery_01.csv`: 835 windows in 46 s | validation macro-F1 0.8417, test 0.7462 (Step 6) |
+> | `newton-c-video-summary(-batch).yaml` on `three_steps.mp4` | `-batch` variant: 368 s (C 2.6 download 2 min 36 s, load 44 s, on GPU), 3 timestamped steps | plain variant: deployment ready in 197 s, same 3 steps, 15.2 s / query |
 
 ## Quick start
 
@@ -262,9 +262,9 @@ Verified on production, 2026-11-20, with the commands above on the TEP roles (33
 | Optimize (4 trials, ~3 min) | best validation macro-F1 **0.8417** at `n_neighbors` 5 (10: 0.8336); `interpolation_method` made no difference (tied pairs) |
 | Promote | `skill-omega-ad-tep-best`, packaged |
 | Eval (~1 min) | test macro-F1 **0.7462**, accuracy 0.7542, detection recall 0.7017, precision 1.0 |
-| Batch on `delivery_01.csv` | 835 windows in 46 s, 835/835 labels identical to staging and the SE Sandbox |
+| Batch on `delivery_01.csv` | 835 windows in 46 s |
 
-All three numbers match staging and the SE Sandbox exactly. When trials tie, as here, the search dimension doesn't matter for this data: drop it and spend the budget on one that does (window, threshold, PCA).
+When trials tie, as here, the search dimension doesn't matter for this data: drop it and spend the budget on one that does (window, threshold, PCA).
 
 ## Worked examples (`references/blueprints/`)
 
