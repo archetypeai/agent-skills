@@ -151,15 +151,25 @@ def check(text, reg):
                 # nodes with configurable ports (TeeNode, ConcatColumnsNode, ...) name them in config
                 if names and port not in names and not any(n in ("*", "...") for n in names):
                     cfg_ports = re.search(rf"^  {nid}:\s*\n(?:    .*\n)*?\s+ports:\s*\[([^\]]*)\]", text, re.M)
-                    if not (cfg_ports and port in [p.strip() for p in cfg_ports.group(1).split(",")]):
+                    if not (cfg_ports and port in config_port_names(cfg_ports.group(1))):
                         problems.append(f"edge {fn}.{fp} -> {tn}.{tp}: `{nodes[nid]}` has no "
                                         f"{'output' if side else 'input'} `{port}` (has {', '.join(names)})")
     sources = [k for k in nodes.values() if k.endswith("Source")]
     sinks = [k for k in nodes.values() if k.endswith("Sink")]
-    if len(sources) != 1 or len(sinks) != 1:
-        problems.append(f"{len(sources)} source(s) and {len(sinks)} sink(s): a deployable agent needs exactly one of each")
+    if len(sources) != 1 or not sinks:
+        problems.append(f"{len(sources)} source(s) and {len(sinks)} sink(s): an agent needs one source and at least one sink")
+    elif len(sinks) > 1:
+        print(f"  note: {len(sinks)} sinks: runs in batch; serving needs exactly one sink")
     return nodes, edges, problems
 
+
+
+def config_port_names(listing):
+    """`emb, feat, { name: raw, enabled: ... }` -> ['emb', 'feat', 'raw']"""
+    listing = re.sub(r"\$\{[^}]*\}", "", listing)
+    names = re.findall(r"name:\s*([\w-]+)", listing)
+    plain = re.sub(r"\{[^}]*\}", "", listing)
+    return names + [p.strip() for p in plain.split(",") if p.strip()]
 
 def cmd_check(a):
     text = open(a.blueprint).read()
