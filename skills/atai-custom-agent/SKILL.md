@@ -9,8 +9,8 @@ description: >
   values on a copy, package it, deploy it in batch or for serving, and run
   sessions on Agent Lifecycle 2.0; and, when the graph has a head to fit and
   you have labelled data, optimize it, promote the best trial and eval it once.
-  Admin only on production: blueprint creation needs the admin role
-  (developers get 403). Covers reading the node registry
+  Needs a Developer or Admin key: developers can create blueprints on
+  production since December 2026. Covers reading the node registry
   (`GET /agents/nodes/registry`: keys, ports, types, config schemas), the
   blueprint layout (`values`, `models`, `connectors`, `nodes`, `graph.edges`,
   `metrics`, `${values.x}`, `${required}`), a local pre-check of keys and
@@ -34,30 +34,31 @@ A canonical agent (MGA, TVA, OSM, …) is a **blueprint**: a YAML graph of the p
 
 ```
 blueprint.yaml ─► check ─► create (in a project) ─► copy with values ─► package ─► deployment ─► session ─► results
-                  local     admin only     │          (packages carry      batch | serving
+                  local   developer/admin  │          (packages carry      batch | serving
                                            │           no values)              ▲
                                            └─► optimize ─► promote ─► eval ─────┘   (trainable graphs only)
 ```
 
-> **Admin only on production.** `POST /agents/blueprints` with a developer key returns
-> **403** `forbidden`, "blueprint creation requires the admin role", even in the developer's
-> own project. Everything after create (copy, package, deploy, sessions) is ordinary.
-> This skill will gain a developer path when that restriction is lifted.
+> **Developer or Admin key.** `POST /agents/blueprints` needs the Developer or Admin role
+> in a project you can modify; developers can create on production since December 2026
+> (verified with a Developer key on 2026-12-02/03). Creating blueprints may not be
+> available to free-trial organizations. Everything after create (copy, package, deploy,
+> sessions) is ordinary.
 
 > **Verified on production** (`https://platform.u1.archetypeai.app/api`), **2026-11-20**,
 > with `references/custom_agent.py` and an admin key:
 >
 > | Example | Batch | Serving |
 > |---|---|---|
-> | `omega-embed-stats.yaml` on `synthetic_2ch_100hz.csv` | 15 windows in 46 s; identical to the SE Sandbox and staging (features equal, embedding cosine ≥ 0.9999996) | deployment ready in 6 s, 15/15 windows match batch, median 0.24 s / query |
-> | `omega-ad-custom.yaml` on the TEP roles: optimize → promote → eval | `delivery_01.csv`: 835 windows in 46 s, labels identical to staging | validation macro-F1 0.8417, test 0.7462, same as staging (Step 6) |
-> | `newton-c-video-summary(-batch).yaml` on `three_steps.mp4` | `-batch` variant: 368 s (C 2.6 download 2 min 36 s, load 44 s, on GPU), the same 3 timestamped steps as staging and the SE Sandbox | plain variant: deployment ready in 197 s, same 3 steps, 15.2 s / query |
+> | `omega-embed-stats.yaml` on `synthetic_2ch_100hz.csv` | 15 windows in 46 s; 768-d embedding and 3 statistics per channel | deployment ready in 6 s, 15/15 windows match batch, median 0.24 s / query |
+> | `omega-ad-custom.yaml` on the TEP roles: optimize → promote → eval | `delivery_01.csv`: 835 windows in 46 s | validation macro-F1 0.8417, test 0.7462 (Step 6) |
+> | `newton-c-video-summary(-batch).yaml` on `three_steps.mp4` | `-batch` variant: 368 s (C 2.6 download 2 min 36 s, load 44 s, on GPU), 3 timestamped steps | plain variant: deployment ready in 197 s, same 3 steps, 15.2 s / query |
 
 ## Quick start
 
 ```sh
 cd references
-cp .env.example .env            # ATAI_API_ENDPOINT + an admin ATAI_API_KEY
+cp .env.example .env            # ATAI_API_ENDPOINT + a Developer or Admin ATAI_API_KEY
 
 python custom_agent.py registry                         # what you can build with
 python custom_agent.py registry OmegaEncoderNode        # one node: ports, config schema, defaults
@@ -75,18 +76,19 @@ python custom_agent.py cleanup
 
 ## Step 1 — Know what you can build with: the node registry
 
-`GET /agents/nodes/registry` lists every node and connector on the platform you're on. Each entry has a `key`, a `description`, a `contract` (named input and output **ports**, each with a **type**), a `config_schema` and a `default_config`. **Registries differ between environments**, so build against the one you'll deploy to; `references/node-registry.prod.json` is production's on 2026-11-20 (34 nodes, 8 connectors).
+`GET /agents/nodes/registry` lists every node and connector on the platform you're on. Each entry has a `key`, a `description`, a `contract` (named input and output **ports**, each with a **type**), a `config_schema` and a `default_config`. **Registries differ between environments**, so build against the one you'll deploy to; `references/node-registry.prod.json` is production's on 2026-12-03 (46 nodes, 15 connectors; 2026-11-20 had 34 and 8).
 
 | Group | Production keys (in → out types) |
 |---|---|
-| Sources | `RecordsSource` (→ Record), `MultiModalSource` (→ `text`: Text, `video`: VideoRef), `TextSource`, `ConversationSource` (serving chat) |
-| Sinks | `RecordsSink` (Record), `TextSink` (Text), `ConversationSink`, `MultiheadClassifierSink` |
-| Sensor prep | `ValueInterpolationNode` (Record → Record), `WindowingNode` (Record → Window), `InWindowsInterpolationNode`, `SamplingRateValidationNode`, `LimitValuesValidationNode` (Window → Window), `FlattenWindowsNode` (Window → Record) |
-| Sensor models / features | `OmegaEncoderNode` (Window → Record, 768-d per channel), `ChannelFeaturesNode` (Window → Record) |
-| Classical heads | `ClassifierNode`, `MultiheadClassifierNode`, `ClassifierFittingNode`, `AnomalyDetectorNode`, `OutlierDetectorNode`, `AnomalyEventsFormatNode`, `InvalidSplitterNode` |
-| Video / audio | `VideoReaderNode` (VideoRef → VideoFrame), `VideoPreprocessorNode` (→ VideoPatch), `ImageReaderNode`, `AudioReaderNode` (VideoRef → Audio), `WhisperModelNode` (→ AudioTranscript) |
+| Sources | `RecordsSource` (→ Record), `MultiModalSource` (→ `text`: Text, `video`: VideoRef), `TextSource`, `ConversationSource` (serving chat), `DetectionSource` (→ Detection), `SignalsSource`, `AudioSource` (serving) |
+| Sinks | `RecordsSink` (Record), `TextSink` (Text), `DetectionSink` (Detection, JSON files), `ModelOutputSink` (Text), `ConversationSink`, `SignalsSink`, `AudioSink`, `MultiheadClassifierSink` |
+| Sensor prep | `ValueInterpolationNode` (Record → Record), `WindowingNode` (Record → Window), `InWindowsInterpolationNode`, `SamplingRateValidationNode`, `LimitValuesValidationNode` (Window → Window), `WindowNormalizeNode` (Window → Window, per-window z-score or min-max), `FlattenWindowsNode` (Window → Record) |
+| Sensor models / features | `OmegaEncoderNode` (Window → Record, 768-d per channel), `ChannelFeaturesNode` (Window → Record), `OmegaTokenizerNode` (serving, SignalRequest → SignalAnswer) |
+| Classical heads | `ClassifierNode`, `MultiheadClassifierNode`, `ClassifierFittingNode`, `AnomalyDetectorNode`, `OutlierDetectorNode`, `AnomalyEventsFormatNode`, `InvalidSplitterNode`; after a head: `ScoreBlendNode` (weighted sum of score streams), `SignalSmoothingNode`, `TemporalSmoothingNode`, `SegmentAggregationNode` (Record → Record) |
+| Capture + interpretation | `DetectionCaptureNode` (`in`: Record, `raw`: Window → `out`: Record, `capture`: Detection), `InterpretationPromptGeneratorNode` (Detection → MultiModalPrompt), `InterpretationAgentNode` (MultiModalPrompt → Text) |
+| Video / audio | `VideoReaderNode` (VideoRef → VideoFrame), `VideoPreprocessorNode` (→ VideoPatch), `ImageReaderNode`, `CropRectangleNode` (DecodedImage → DecodedImage), `AudioReaderNode` (VideoRef → Audio), `WhisperModelNode` (→ AudioTranscript), `TranscribeNode` (serving) |
 | Prompts | `ManualGenerationPromptGeneratorNode`, `TaskVerificationPromptGeneratorNode`, `ChatPromptGeneratorNode` (→ MultiModalPrompt), `PrepareSOPNode` |
-| LLMs | `NewtonCModelNode` (C 2.5 / 2.6), `NewtonFusionModelNode` (MultiModalPrompt → Text) |
+| LLMs | `NewtonCModelNode` (C 2.5 / 2.6), `NewtonFusionModelNode` (MultiModalPrompt → Text), `NewtonGeneratorNode` (serving chat) |
 | Parsers | `ManualGenerationResultsParserNode`, `TaskVerificationResultsParserNode` (Text → Record) |
 | Plumbing | `TeeNode` (copy to N named ports), `ConcatColumnsNode` (row-zip N ports), `SplitterNode` (left/right), `RouteNode`, `MergeNode`, `InterleaveNode` (generic `'a`) |
 
@@ -148,7 +150,7 @@ PKG=$(curl -s -X POST "$A/agents/packages" "${H[@]}" \
 
 | Refusal | Meaning |
 |---|---|
-| 403 `forbidden` "blueprint creation requires the admin role" | not an admin key |
+| 403 `forbidden` | the key lacks the Developer or Admin role in that project |
 | 400 `project_required` | no `project_id`: every blueprint lives in a project |
 | 400 "incompatible contracts on edge …" | a type mismatch (rule 3) |
 | 409 | `blueprint_key` already used in the org: keys are unique per org, so version them (`my-agent-v2`) |
@@ -225,10 +227,10 @@ metrics:
 
 3. **Values the search can set**, and `${required}` for one that must come from the copy or the search (`threshold: ${required}` in `omega-ad-custom.yaml`).
 
-The data comes as role files: `library/` (fit), `validation/` (choose settings), `test/` (score once), each CSV with a `label` column where it's scored. Preparing them is what the AD / OSM / RED data-prep skills do; the worked example uses the Tennessee Eastman roles from [archetypeai/custom-blueprint](https://github.com/archetypeai/custom-blueprint) (`tep/roles/`).
+The data comes as role files: `library/` (fit), `validation/` (choose settings), `test/` (score once), each CSV with a `label` column where it's scored. Preparing them is what the AD / OSM / RED data-prep skills do; the worked example uses the Tennessee Eastman roles from [archetypeai/custom-agent-example](https://github.com/archetypeai/custom-agent-example) (`data/tep/`).
 
 ```sh
-git clone https://github.com/archetypeai/custom-blueprint && ROLES=custom-blueprint/tep/roles
+git clone https://github.com/archetypeai/custom-agent-example && ROLES=custom-agent-example/data/tep
 
 python custom_agent.py --state ad.json create blueprints/omega-ad-custom.yaml --key my-ad --no-package
 python custom_agent.py --state ad.json optimize --roles $ROLES --spec optimize/omega-ad-tep.json
@@ -250,19 +252,19 @@ The spec (`references/optimize/omega-ad-tep.json`) holds what's specific to the 
 What the calls are:
 
 1. **Optimize** `POST /agents/optimizations` with the **template** `blueprint_id` (not a package), `overrides.values`, `search_space`, `budget`, `training_examples` and `validation_examples` (each `{"name", "inputs": [{"type": "file", "id": <file_id>, "format": "csv"}], "ground_truth": {...}}`). Files are uploaded with multipart `POST /files`. Trials run as jobs; `GET /agents/optimizations/{id}/trials` gives each trial's values, `objective_value` and `metrics_report`.
-2. **Promote** `POST /agents/optimizations/{id}/trials/{trial}/promote {"blueprint_key", "name"}`: a new blueprint with the trial's values pinned and the fitted head as a registry artifact in `models`. Choosing the key needs the admin role (you have it). Package it and deploy it like any other.
+2. **Promote** `POST /agents/optimizations/{id}/trials/{trial}/promote {"blueprint_key", "name"}`: a new blueprint with the trial's values pinned and the fitted head as a registry artifact in `models`. Package it and deploy it like any other.
 3. **Eval** `POST /agents/evals {"blueprint_id": <promoted>, "examples": [test files], "emit_predictions": true}`: scores the promoted agent once, at its own pinned values (no overrides).
 
-Verified on production, 2026-11-20, with the commands above on the TEP roles (52 channels, 10 library files):
+Verified on production, 2026-11-20, with the commands above on the TEP roles (33 channels, 10 library files):
 
 | Step | Result |
 |---|---|
 | Optimize (4 trials, ~3 min) | best validation macro-F1 **0.8417** at `n_neighbors` 5 (10: 0.8336); `interpolation_method` made no difference (tied pairs) |
 | Promote | `skill-omega-ad-tep-best`, packaged |
 | Eval (~1 min) | test macro-F1 **0.7462**, accuracy 0.7542, detection recall 0.7017, precision 1.0 |
-| Batch on `delivery_01.csv` | 835 windows in 46 s, 835/835 labels identical to staging and the SE Sandbox |
+| Batch on `delivery_01.csv` | 835 windows in 46 s |
 
-All three numbers match staging and the SE Sandbox exactly. When trials tie, as here, the search dimension doesn't matter for this data: drop it and spend the budget on one that does (window, threshold, PCA).
+When trials tie, as here, the search dimension doesn't matter for this data: drop it and spend the budget on one that does (window, threshold, PCA).
 
 ## Worked examples (`references/blueprints/`)
 
@@ -286,7 +288,7 @@ python custom_agent.py cleanup --packages   # and delete the package
 
 ## Checklist
 
-- [ ] Admin key; `GET /agents/sessions?limit=1` answers 200 (Lifecycle 2.0)
+- [ ] Developer or Admin key; `GET /agents/sessions?limit=1` answers 200 (Lifecycle 2.0)
 - [ ] Every node key and port is in the registry of the environment you deploy to (`check`)
 - [ ] One source; one sink for serving (batch may have more); batch graphs end in a `RecordsSink`
 - [ ] Inputs left `null` in the template are pinned on the copy you package
