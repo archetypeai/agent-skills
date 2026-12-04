@@ -89,11 +89,23 @@ class Check(unittest.TestCase):
         self.assertIn(("tee", "emb", "encoder", "in"), edges)
         self.assertEqual(problems, [])
 
-    def test_two_sinks_flagged(self):
-        bad = text("omega-embed-stats.yaml").replace(
+    def test_two_sinks_allowed(self):
+        # batch runs several sinks (a detector's CSV plus a DetectionSink); only serving needs one
+        two = text("omega-embed-stats.yaml").replace(
             "nodes:\n", "nodes:\n  sink2:\n    key: RecordsSink\n    config:\n      format: jsonl\n\n", 1)
-        _, _, problems = ca.check(bad, REG)
-        self.assertTrue(any("exactly one of each" in p for p in problems))
+        _, _, problems = ca.check(two, REG)
+        self.assertEqual(problems, [])
+
+    def test_two_sources_flagged(self):
+        two = text("omega-embed-stats.yaml").replace(
+            "nodes:\n", "nodes:\n  source2:\n    key: RecordsSource\n\n", 1)
+        _, _, problems = ca.check(two, REG)
+        self.assertTrue(any("2 source(s)" in p for p in problems))
+
+    def test_config_port_names(self):
+        # object entries in config.ports, e.g. { name: raw, enabled: ... }
+        self.assertEqual(sorted(ca.config_port_names("emb, feat, { name: raw, enabled: ${values.x} }")),
+                         ["emb", "feat", "raw"])
 
     def test_sandbox_only_node_flagged(self):
         bad = text("omega-embed-stats.yaml").replace("key: ValueInterpolationNode", "key: x_PassthroughNode")

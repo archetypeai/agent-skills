@@ -111,13 +111,13 @@ source ─► interpolate ─► window ─► windowInterpolate ─► sampling
 
 Rules that matter:
 
-1. **Exactly one source and one sink**, named `source` and `sink` under `connectors`. Two sources or two sinks register but cannot be deployed: a batch session with two sources is refused, and a serving deployment answers "needs exactly one source and one sink".
+1. **One source; one sink for serving, one or more for batch.** Connectors go under `connectors`. Two sources register but cannot run: a batch session with two named sources is refused, and serving answers "needs exactly one source and one sink". Batch runs several sinks: a detector writing its per-window CSV and a `DetectionSink` of captures ran on production on 2026-12-02.
 2. **Port names come from the contract**: `source.out`, `window.in`, `MultiModalSource`'s `text` and `video`, `SplitterNode`'s `left` and `right`. `TeeNode` and `ConcatColumnsNode` take their port names from `config.ports` (`ports: [emb, feat]` gives `tee.emb`, `tee.feat`, `fuse.emb`, `fuse.feat`).
 3. **Types must match along each edge**: Window into a Window input, Record into a Record input. The platform checks this at create and refuses mismatches, e.g. feeding a classifier's records into an LLM: `incompatible contracts on edge classifier.out -> newton_c.in: MultiModalPrompt cannot accept values of Record`. There is no records → prompt node on production, so an "Omega verdict → LLM explanation" agent can't be built as one graph today; do the second half client-side.
 4. **`values` are the interface.** Reference them as `${values.x}` anywhere in config. Leave inputs you can't know in advance as `null` (`timestamp_column`, `data_columns`) and pin them on a copy (Step 3).
 5. **Models by name** in `models:` (`newton-omega-1-5-safetensors`, `newton-c-2-6-8b`, `newton-fusion-1-0`, `whisper-base` on production), referenced as `${models.x}`.
 
-Pre-check locally before you create; it catches unknown keys, unknown ports and the source/sink count, offline against the live registry:
+Pre-check locally before you create; it catches unknown keys, unknown ports and the source/sink count (two sinks pass with a note: batch only), offline against the live registry:
 
 ```sh
 python custom_agent.py check my-agent.yaml
@@ -288,7 +288,7 @@ python custom_agent.py cleanup --packages   # and delete the package
 
 - [ ] Admin key; `GET /agents/sessions?limit=1` answers 200 (Lifecycle 2.0)
 - [ ] Every node key and port is in the registry of the environment you deploy to (`check`)
-- [ ] One source, one sink; batch graphs end in a `RecordsSink`
+- [ ] One source; one sink for serving (batch may have more); batch graphs end in a `RecordsSink`
 - [ ] Inputs left `null` in the template are pinned on the copy you package
 - [ ] Blueprint keys and uploaded file names are unique
 - [ ] Batch failures read from job events, not session status
