@@ -67,7 +67,8 @@ your CSV ──► od: windows ─┬─► Omega 1.5 ─► PCA per channel ─
 
 ## The lifecycle (Agent Lifecycle 2.0)
 
-Every object lives in a project. Paths are under `{root}/api`.
+Every object lives in a project. Paths are under `{root}/api`; every call carries
+`Authorization: Bearer <key>` and `X-Atai-Client: agent_skills`.
 
 | step | call | notes |
 |---|---|---|
@@ -89,11 +90,47 @@ no label goes anywhere.
                           "window_size": 360, "step_size": 360}}}
 ```
 
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
+(26.12.03.0 or later), as the scripts here do:
+
+```python
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(api_key, api_endpoint="https://platform.u1.archetypeai.app/api", client="agent_skills")
+project = client.projects.create("Label-Free Anomaly Discovery")["id"]
+blueprint = client.agents.blueprints.copy("od", project, "od-pump-7", overrides={"values": values})["id"]
+package = client.agents.packages.create(blueprint, name="od-pump-7")["id"]
+client.agents.packages.wait_until_ready(package)
+deployment = client.agents.deployments.create(package, kind="batch")["id"]
+client.agents.deployments.wait_until_ready(deployment)
+file_id = client.files.local.upload("od-pump-7-20261207.csv")["file_id"]      # uploaded under its own name
+session = client.agents.sessions.create(deployment, source=[file_id])["id"]
+client.agents.sessions.wait_until_done(session)
+```
+
+The output's `ref` has no client method: fetch `{root}{ref}` with
+`client.files.local.requests_download`, as `od_api.download_result` does.
+
+**Where the client differs from the HTTP calls above:**
+- **Errors:** a 4xx raises `ApiError` with the platform's `errors` list and no status code;
+  a 404 is `errors[0].code == "not_found"`.
+- **Retries:** it sends any call again on a 5xx or a 429, up to 3 times and without waiting,
+  creates included, and doesn't retry a dropped connection. `od_api.wait` polls through both.
+- **Uploads** go up under the file's own name: upload a copy named as the file id you want.
+
+**Any other language** (a web app, a TypeScript or Go service): there is no official client.
+Send the HTTP calls in [the lifecycle table](#the-lifecycle-agent-lifecycle-20) and the copy's
+JSON above as written, with `Authorization: Bearer <key>` and `X-Atai-Client: agent_skills`. **Never
+guess client method names from these HTTP examples, and never guess HTTP bodies from the
+client:** each is documented here or in the client's source.
+
 ## Run it
 
 ```sh
 cd references
-pip install -r requirements.txt                 # numpy, pandas; the API calls use the standard library
+pip install -r requirements.txt                 # archetypeai (the official client), numpy, pandas
 cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
 python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
 python review.py --out out                      # episodes, described from the data
@@ -105,7 +142,7 @@ python cleanup.py --out out                     # list; --yes to delete
 `.env` is looked for in the current folder and its parents. A variable already exported in
 the shell **wins** over it, as in the other agent skills (a key exported for another deployment is the usual first
 failure). Every script prints the endpoint and the key's last 4 characters, and makes one
-cheap call first, so a wrong key says `401, the key is not accepted there`, not a stack
+cheap call first, so a wrong key says the key is not accepted there, not a stack
 trace three steps in.
 
 `discover.py` makes the project, the copy, the package and the deployment once (ids in
@@ -139,8 +176,9 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score
   default a score of 1.5; [below](#where-od-draws-the-line-contamination)), else `normal`.
   It adds nothing the score lacks.
 - `invalid`: the string `"true"` / `"false"`. A window whose sample spacing varies by more
-  than 5% (it crosses a gap in the data) is invalid, has no score, and is left out of the
-  fit. Here 14 of 156 windows (9%), from the train being out of service.
+  than 5% (it crosses a gap in the data) is invalid, has no score, is labelled
+  `INVALID_STATE` (neither `normal` nor `anomaly`), and is left out of the fit.
+  Here 14 of 156 windows (9%), from the train being out of service.
 - Timestamps are the input's, in seconds. With `step_size = window_size`, windows are back
   to back: `start` of one is one sample after the `finish` of the previous.
 
@@ -310,15 +348,16 @@ skills/atai-label-free-anomaly-discovery-agent/
 ├── SKILL.md
 ├── references/
 │   ├── .env.example         ATAI_API_KEY, ATAI_API_ENDPOINT
-│   ├── requirements.txt     numpy, pandas
-│   ├── od_api.py            the Lifecycle 2.0 calls, standard library only
+│   ├── requirements.txt     archetypeai, numpy, pandas
+│   ├── od_api.py            the Lifecycle 2.0 calls, on the official python client
 │   ├── discover.py          project → copy of od → package → batch deployment → a session per file
 │   ├── review.py            flagged windows → episodes, described from the data; a review budget (post-processing)
 │   ├── grade.py             episodes and scores against known events (evaluation)
 │   ├── cleanup.py           delete what discover.py made
 │   └── sample_data/         nine days of MetroPT-3 (CC BY 4.0), prepared; one known event
 └── tests/
-    └── test_lf_agent.py     network-free
+    ├── test_lf_agent.py     network-free
+    └── test_http_contract.py   the HTTP calls above, as written (live: ATAI_LIVE=1)
 ```
 
 Run the tests: `python -m pytest skills/atai-label-free-anomaly-discovery-agent/tests -v`.

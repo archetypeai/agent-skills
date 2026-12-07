@@ -6,10 +6,12 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from archetypeai import ApiError
 
 REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references")
 sys.path.insert(0, REF)
@@ -75,7 +77,7 @@ def test_output_check_counts_windows_and_coverage(tmp_path):
 @pytest.fixture
 def fresh_env(monkeypatch, tmp_path):
     monkeypatch.setattr(od_api, "_LOADED", False)
-    monkeypatch.setattr(od_api, "_CHECKED", False)
+    monkeypatch.setattr(od_api, "_CLIENT", None)
     for k in ("ATAI_API_KEY", "ATAI_API_ENDPOINT"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.chdir(tmp_path)
@@ -92,45 +94,91 @@ def test_the_shell_wins_over_dotenv_which_is_found_upwards(fresh_env, monkeypatc
     assert os.environ["ATAI_API_KEY"] == "sk-from-shell"
 
 
-def test_a_create_post_is_not_retried(fresh_env, monkeypatch):
-    monkeypatch.setenv("ATAI_API_KEY", "sk-1")
-    monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example")
-    calls = []
-
-    def boom(req, timeout):
-        calls.append(req.get_method())
-        raise TimeoutError("lost")
-    monkeypatch.setattr(od_api.urllib.request, "urlopen", boom)
-    monkeypatch.setattr(od_api.time, "sleep", lambda s: None)
-    with pytest.raises(TimeoutError):
-        od_api.request("POST", "/agents/sessions", {"deployment_id": "dpl_1"})
-    assert calls == ["POST"]
-    with pytest.raises(TimeoutError):
-        od_api.request("GET", "/agents/sessions/ses_1", retries=2)
-    assert calls == ["POST", "GET", "GET", "GET"]
-
-
-def test_platform_calls_carry_auth_and_client(fresh_env, monkeypatch, tmp_path):
+def test_client_is_tagged_and_takes_the_key_from_dotenv(fresh_env, monkeypatch):
     """Every platform call names agent_skills as its X-Atai-Client, so the platform
     attributes skill traffic to the skills rather than to an unknown client."""
-    import io
+    (fresh_env / ".env").write_text("ATAI_API_KEY=from-file\nATAI_API_ENDPOINT=https://file.example\n")
+    made = {}
+
+    class FakeClient:
+        def __init__(self, key, api_endpoint, client):
+            made.update(key=key, endpoint=api_endpoint, client=client)
+            self.agents = SimpleNamespace(sessions=SimpleNamespace(list=lambda limit: {"data": []}))
+    monkeypatch.setattr(od_api, "ArchetypeAI", FakeClient)
+    od_api.client()
+    assert made == {"key": "from-file", "endpoint": "https://file.example/api", "client": "agent_skills"}
+
+
+def test_a_refused_key_says_so(fresh_env, monkeypatch):
     monkeypatch.setenv("ATAI_API_KEY", "sk-1")
     monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example")
+
+    def refuse(limit):
+        raise ApiError({"errors": [{"code": "unauthorized"}]})
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.agents = SimpleNamespace(sessions=SimpleNamespace(list=refuse))
+    monkeypatch.setattr(od_api, "ArchetypeAI", FakeClient)
+    with pytest.raises(SystemExit, match="not accepted"):
+        od_api.client()
+
+
+def test_not_found_reads_the_platform_error_code():
+    assert od_api.not_found(ApiError({"errors": [{"code": "not_found", "message": "Session not found"}]}))
+    assert not od_api.not_found(ApiError({"errors": [{"code": "conflict", "message": "in use"}]}))
+    assert not od_api.not_found(ApiError("plain text"))
+
+
+def test_status_of_and_gone_treat_a_missing_object_as_done():
+    def get(oid):
+        raise ApiError({"errors": [{"code": "not_found" if oid == "gone" else "forbidden"}]})
+    assert od_api.status_of(lambda oid: {"status": "ready"}, "x") == "ready"
+    assert od_api.status_of(get, "gone") is None
+    with pytest.raises(ApiError):
+        od_api.status_of(get, "other")
+    assert od_api.gone(get, "gone") and not od_api.gone(get, "other")
+
+
+def test_list_all_follows_the_cursor():
+    pages = {None: {"data": [1, 2], "has_more": True, "next_cursor": "c1"},
+             "c1": {"data": [3], "has_more": False}}
+    seen = []
+
+    def list_fn(limit, after, **filters):
+        seen.append((after, filters))
+        return pages[after]
+    assert od_api.list_all(list_fn, deployment_id="dpl_1") == [1, 2, 3]
+    assert seen == [(None, {"deployment_id": "dpl_1"}), ("c1", {"deployment_id": "dpl_1"})]
+
+
+def test_wait_polls_through_a_dropped_connection(monkeypatch):
+    import requests
+    monkeypatch.setattr(od_api.time, "sleep", lambda s: None)
+    answers = iter([requests.ConnectionError("reset"), {"status": "running"}, {"status": "completed"}])
+
+    def get(oid):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    assert od_api.wait(get, "ses_1", {"completed"})["status"] == "completed"
+    with pytest.raises(SystemExit, match="failed"):
+        od_api.wait(lambda oid: {"status": "failed", "error": "boom"}, "ses_2", {"completed"})
+
+
+def test_upload_sends_the_file_under_the_given_name(fresh_env, monkeypatch, tmp_path):
     sent = []
 
-    def urlopen(req, timeout):
-        sent.append(req)
-        return io.BytesIO(b'{"file_id": "f"}')
-    monkeypatch.setattr(od_api.urllib.request, "urlopen", urlopen)
+    def upload(path):
+        sent.append((Path(path).name, Path(path).read_text()))
+        return {"file_id": Path(path).name}
+    monkeypatch.setattr(od_api, "client", lambda: SimpleNamespace(files=SimpleNamespace(
+        local=SimpleNamespace(upload=upload))))
     csv = tmp_path / "a.csv"
     csv.write_text("t,x\n0,1\n")
-    od_api.check_key()
-    od_api.request("GET", "/agents/sessions/ses_1")
-    od_api.upload(csv, "a.csv")
-    assert len(sent) == 3
-    for req in sent:
-        assert req.get_header("Authorization") == "Bearer sk-1"
-        assert req.get_header("X-atai-client") == "agent_skills"
+    assert od_api.upload(csv, "od-a-20261207T000000Z.csv") == "od-a-20261207T000000Z.csv"
+    assert sent == [("od-a-20261207T000000Z.csv", "t,x\n0,1\n")]
 
 
 def test_endpoint_forms_and_placeholder(fresh_env, monkeypatch):
@@ -148,10 +196,14 @@ def test_result_ref_is_joined_to_the_root(fresh_env, monkeypatch):
     monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example/api")
     seen = []
 
-    def fake(method, path, body=None, raw=False, retries=4):
-        seen.append(path)
-        return {"data": [{"data": {"ref": "/api/files/fil_1/content"}}]} if not raw else b"csv"
-    monkeypatch.setattr(od_api, "request", fake)
+    def download(url):
+        seen.append(url)
+        return SimpleNamespace(status_code=200, content=b"csv", text="")
+    fake = SimpleNamespace(
+        agents=SimpleNamespace(sessions=SimpleNamespace(
+            get_results=lambda sid: {"data": [{"data": {"ref": "/api/files/fil_1/content"}}]})),
+        files=SimpleNamespace(local=SimpleNamespace(requests_download=download)))
+    monkeypatch.setattr(od_api, "client", lambda: fake)
     assert od_api.download_result("ses_1") == b"csv"
     assert seen[-1] == "https://x.example/api/files/fil_1/content"      # not /api/api/...
 
