@@ -11,8 +11,10 @@ od returns a score and a label per window. For each file discover.py ran, this s
 2. describes each episode from the input file: for every channel, how far the episode's
    typical level (mean) and spread (std) sit from the file's usual window, as a robust z
    (median and interquartile range over the file's valid windows), and shows the few that
-   stand out most. A description of the data, not od's reasoning: od does not say which
-   channels drove a score.
+   stand out most. A description of the data, not od's reasoning;
+3. when the output has od's sensor_score_<channel> columns (discover.py with
+   `attribution: true`), adds od's own split: each channel's share of the episode's score
+   above 1, summed over its windows, and whether its top channel is the description's.
 With --episodes-per-week, the list is cut to what that budget allows over each file's span
 (to 0.1, then down), and it prints the `contamination` that would make od itself label to the
 budget on these files: pass it to discover.py --values for the next files, and check it.
@@ -54,6 +56,13 @@ def robust_z(feats: pd.DataFrame, valid: np.ndarray, idx: list[int]) -> pd.Serie
     base = feats[valid]
     iqr = (base.quantile(.75) - base.quantile(.25)).replace(0, np.nan)
     return ((feats.loc[idx].median() - base.median()) / iqr).dropna()
+
+
+def attribution_shares(o: pd.DataFrame, idx: list[int], chans: list[str]) -> pd.Series:
+    """od's sensor scores over an episode, as each channel's share of its score above 1, largest first."""
+    a = o.loc[idx, [f"sensor_score_{c}" for c in chans]].sum()
+    a.index = chans
+    return (a / a.sum()).sort_values(ascending=False)
 
 
 def bar(o: pd.DataFrame, c: float) -> float:
@@ -119,8 +128,11 @@ def main(argv=None) -> int:
         if a.episodes_per_week is not None:
             head += f"; budget {a.episodes_per_week:g} a week over {weeks:.1f} weeks: {min(keep, len(eps))} to review"
         print(f"=== {head}")
-        md += [f"## {head}", "", "| # | from | to | windows | peak score | what stands out (robust z vs the usual window) |",
-               "|---|---|---|---|---|---|"]
+        attr = [f"sensor_score_{c}" for c in chans]
+        has_attr = all(c in o for c in attr)
+        md += [f"## {head}", "", "| # | from | to | windows | peak score | what stands out (robust z vs the usual window) |"
+               + (" od's attribution (share of score above 1) |" if has_attr else ""),
+               "|---|---|---|---|---|---|" + ("---|" if has_attr else "")]
         js[name] = []
         for k, e in enumerate(eps, 1):
             z = robust_z(feats, valid, e)
@@ -130,10 +142,18 @@ def main(argv=None) -> int:
                    "start_epoch": float(o.start_timestamp[e[0]]), "end_epoch": float(o.finish_timestamp[e[-1]]),
                    "windows": len(e), "peak": round(float(o.anomaly_score[e].max()), 3), "stands_out": stand,
                    "reviewed": k <= keep}
+            line, cell = f"  {k}. {row['start']} -> {row['end']}  {len(e):3d} windows  peak {row['peak']:.2f}  {stand}", ""
+            if has_attr:
+                share = attribution_shares(o, e, chans)
+                said = ", ".join(f"{c} {x:.0%}" for c, x in share[:a.show].items())
+                row |= {"attribution": {c: round(float(x), 3) for c, x in share.items()},
+                        "top_agrees": share.index[0] == top.index[0].rsplit(" ", 1)[0]}
+                line += f"\n       od: {said}" + ("" if row["top_agrees"] else "  (top differs)")
+                cell = f" {said} |"
             js[name].append(row)
             if k <= keep:
-                print(f"  {k}. {row['start']} -> {row['end']}  {len(e):3d} windows  peak {row['peak']:.2f}  {stand}")
-                md.append(f"| {k} | {row['start']} | {row['end']} | {len(e)} | {row['peak']:.2f} | {stand} |")
+                print(line)
+                md.append(f"| {k} | {row['start']} | {row['end']} | {len(e)} | {row['peak']:.2f} | {stand} |{cell}")
         if len(eps) > keep:
             print(f"  ... {len(eps) - keep} more in review.json")
         md.append("")

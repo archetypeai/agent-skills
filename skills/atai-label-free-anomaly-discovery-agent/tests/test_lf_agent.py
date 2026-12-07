@@ -32,6 +32,13 @@ def test_values_default_to_every_column_and_no_overlap():
     assert v["data_columns"] == ["b"] and v["step_size"] == 32 and v["contamination"] == 0.01
 
 
+
+def test_sensor_attribution_sets_od_attribution_value():
+    v = discover.build_values(["timestamp", "a"], "timestamp", None, 360, None, {}, attribution=True)
+    assert v["attribution"] is True
+    assert "attribution" not in discover.build_values(["timestamp", "a"], "timestamp", None, 360, None, {})
+
+
 @pytest.mark.parametrize("header,ts,chans,window", [
     (["time", "a"], "timestamp", None, 360),      # no timestamp column
     (["timestamp", "a"], "timestamp", "z", 360),  # unknown channel
@@ -70,6 +77,29 @@ def test_output_check_counts_windows_and_coverage(tmp_path):
     assert "expected 10" in discover.check_output(od_output(tmp_path / "short.csv", src, v, rows=7), src, v)
     v2 = {**v, "step_size": 50}
     assert discover.expected_windows(src, v2)[0] == 20
+
+
+def test_attribution_check_wants_every_sensor_adding_up_to_the_score(tmp_path):
+    v = {"data_columns": ["a", "b"]}
+    o = pd.DataFrame({"invalid": ["false", "false", "true"], "anomaly_score": [1.5, 0.9, np.nan],
+                      "sensor_score_a": [0.4, -0.2, np.nan], "sensor_score_b": [0.1, 0.1, np.nan]})
+    o.to_csv(p := tmp_path / "ok.csv", index=False)
+    assert discover.check_attribution(p, v) == ""                      # invalid windows have none
+    o.drop(columns="sensor_score_b").to_csv(p := tmp_path / "missing.csv", index=False)
+    assert "no sensor_score_b" in discover.check_attribution(p, v)
+    o.assign(sensor_score_a=np.nan).to_csv(p := tmp_path / "skipped.csv", index=False)
+    assert "2 valid windows without" in discover.check_attribution(p, v)
+    o.assign(sensor_score_a=[0.9, -0.2, np.nan]).to_csv(p := tmp_path / "off.csv", index=False)
+    assert "miss anomaly_score - 1 by up to 0.5" in discover.check_attribution(p, v)
+
+
+def test_attribution_skipped_reads_the_session_events(monkeypatch):
+    events = {"data": [{"level": "warn", "message": "sensor attribution skipped: requires metric l1 or l2"}]}
+    fake = SimpleNamespace(sessions=SimpleNamespace(get_events=lambda sid, limit=None: events))
+    monkeypatch.setattr(od_api, "agents", lambda: fake)
+    assert "requires metric l1 or l2" in discover.attribution_skipped("ses_1")
+    events["data"] = [{"level": "info", "message": "completed"}]
+    assert discover.attribution_skipped("ses_1") == ""
 
 
 # --- credentials ----------------------------------------------------------------
@@ -255,6 +285,14 @@ def test_review_and_grade_on_a_synthetic_run(tmp_path, capsys):
     assert review.main(["--out", str(out)]) == 0
     eps = json.loads((out / "review" / "review.json").read_text())["in.csv"]
     assert [e["windows"] for e in eps] == [3, 1] and eps[0]["stands_out"].startswith("a level +")
+    assert "attribution" not in eps[0]
+    o["sensor_score_a"] = np.where(flags, (scores - 1) * 0.75, 0.0)   # od's split: a carries the event
+    o["sensor_score_b"] = (scores - 1) - o.sensor_score_a
+    o.to_csv(out / "discover" / "od-in.csv", index=False)
+    assert review.main(["--out", str(out)]) == 0
+    eps = json.loads((out / "review" / "review.json").read_text())["in.csv"]
+    assert eps[0]["attribution"] == {"a": 0.75, "b": 0.25} and eps[0]["top_agrees"]
+    assert "od: a 75%, b 25%" in capsys.readouterr().out
     ev = tmp_path / "events.csv"
     pd.DataFrame({"name": ["incident"], "start": [str(pd.Timestamp(t[30 * w], unit="s"))],
                   "end": [str(pd.Timestamp(t[33 * w - 1], unit="s"))]}).to_csv(ev, index=False)

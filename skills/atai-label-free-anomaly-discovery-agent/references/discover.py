@@ -4,6 +4,7 @@
     python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
     python discover.py --files a.csv b.csv --window 120 --channels p1,p2,t1 --out out
     python discover.py --files a.csv --window 360 --rerun          # new sessions even where an output exists
+    python discover.py --files a.csv --window 360 --sensor-attribution     # and od's split of each score by sensor
 
 Agent Lifecycle 2.0, every object in one project:
   1. project       `--project` (reused if one by that name exists)
@@ -19,6 +20,10 @@ Agent Lifecycle 2.0, every object in one project:
 Nothing is trained ahead of time and no label is sent. Ids go to <out>/discover_state.json,
 so a rerun resumes. Writes <out>/discover/od-<file>.csv:
   finish_timestamp, start_timestamp, predicted_label, invalid, anomaly_score
+and with --sensor-attribution (od's value `attribution: true`, where od has it), a
+sensor_score_<channel> per channel that splits the score above 1 by sensor. A split od can't make doesn't fail the session, it only
+warns and leaves those columns empty: this run then checks the events, that every valid
+window has its scores and that they add up to anomaly_score - 1, and stops on any of them.
 """
 from __future__ import annotations
 
@@ -29,6 +34,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from archetypeai import ApiError
 
@@ -41,7 +47,7 @@ def log(msg: str) -> None:
 
 
 def build_values(header: list[str], timestamp_col: str, channels: str | None, window: int, step: int | None,
-                 extra: dict) -> dict:
+                 extra: dict, attribution: bool = False) -> dict:
     """The copy's `overrides.values`."""
     if timestamp_col not in header:
         raise SystemExit(f"no column {timestamp_col!r} in the input (columns: {header[:10]})")
@@ -52,7 +58,7 @@ def build_values(header: list[str], timestamp_col: str, channels: str | None, wi
     if not 16 <= window <= 1024:
         raise SystemExit(f"--window {window}: od's encoder takes 16 to 1,024 samples")
     return {"timestamp_column": timestamp_col, "data_columns": chans, "window_size": window,
-            "step_size": step or window, **extra}
+            "step_size": step or window, **extra, **({"attribution": True} if attribution else {})}
 
 
 def expected_windows(path: Path, values: dict) -> tuple[int, float]:
@@ -71,6 +77,31 @@ def check_output(out: Path, src: Path, values: dict) -> str:
         return f"{len(o)} windows, expected {n}"
     if float(o.finish_timestamp.iloc[-1]) != last:
         return "the last window does not end where the input's last full window does"
+    return ""
+
+
+ATTRIBUTION_TOL = 1e-3          # per-sensor scores add up to anomaly_score - 1, within f32 rounding
+
+
+def check_attribution(out: Path, values: dict) -> str:
+    """'' if every valid window has a sensor_score_<channel> per channel, adding up to anomaly_score - 1."""
+    o = pd.read_csv(out)
+    cols = [f"sensor_score_{c}" for c in values["data_columns"]]
+    missing = [c for c in cols if c not in o]
+    if missing:
+        return f"no {', '.join(missing)} in the output"
+    v = o[~o.invalid.astype(str).str.lower().eq("true")]
+    if v[cols].isna().any().any():
+        return f"{int(v[cols].isna().any(axis=1).sum())} valid windows without sensor scores"
+    err = float(np.abs(v[cols].sum(axis=1) - (v.anomaly_score - 1)).max()) if len(v) else 0.0
+    return f"the sensor scores miss anomaly_score - 1 by up to {err:.2g}" if err > ATTRIBUTION_TOL else ""
+
+
+def attribution_skipped(session_id: str) -> str:
+    """The warning od posts when it could not split the scores, or ''."""
+    for e in od_api.agents().sessions.get_events(session_id, limit=100).get("data", []):
+        if "sensor attribution skipped" in json.dumps(e):
+            return json.dumps(e)[:300]
     return ""
 
 
@@ -134,6 +165,9 @@ def main(argv=None) -> int:
     ap.add_argument("--timestamp-col", default="timestamp")
     ap.add_argument("--channels", help="comma-separated (default: every column but the timestamp)")
     ap.add_argument("--values", default="{}", help='more od values as JSON, e.g. \'{"contamination": 0.013}\'')
+    ap.add_argument("--sensor-attribution", action="store_true",
+                    help="od's per-sensor split of each score (`attribution: true`); a copy keeps its values: "
+                         "to switch, use a new --out and --key")
     ap.add_argument("--project", default="Label-Free Anomaly Discovery")
     ap.add_argument("--key", default="od-lfad", help="the copy's blueprint key, unique in the project")
     ap.add_argument("--out", type=Path, default=Path("out"))
@@ -144,7 +178,8 @@ def main(argv=None) -> int:
         if not f.exists():
             raise SystemExit(f"{f} not found")
     header = list(pd.read_csv(a.files[0], nrows=0).columns)
-    values = build_values(header, a.timestamp_col, a.channels, a.window, a.step, json.loads(a.values))
+    values = build_values(header, a.timestamp_col, a.channels, a.window, a.step, json.loads(a.values),
+                          a.sensor_attribution)
     a.out.mkdir(parents=True, exist_ok=True)
     state_path = a.out / "discover_state.json"
     st = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -202,6 +237,14 @@ def main(argv=None) -> int:
             log(f"{src.name}: output incomplete after 10 min: {problem}")
             missing.append(src.name)
             continue
+        if values.get("attribution"):
+            problem = attribution_skipped(run["session"]) or check_attribution(out, values)
+            if problem:
+                run["status"] = "failed"
+                state_path.write_text(json.dumps(st, indent=1))
+                log(f"{src.name}: attribution: {problem}")
+                missing.append(src.name)
+                continue
         o = pd.read_csv(out)
         inv = o.invalid.astype(str).str.lower().eq("true")
         log(f"{src.name}: {len(o)} windows, {int(inv.sum())} invalid (cross a gap), "

@@ -9,7 +9,8 @@ description: >
   per window: no reference data, no labels, nothing trained ahead of time. Covers the calls,
   the four values to set, choosing the window, where `od` draws the line (`contamination`)
   and setting it for a review budget without labels,
-  the output schema and its checks, turning scores into episodes a person can review,
+  the output schema and its checks, which sensors drove a score (`--sensor-attribution`, on Dev),
+  turning scores into episodes a person can review,
   grading against maintenance records when they exist, cleanup, and measured platform
   behaviour. Use when the user has a batch of unlabeled sensor data, no known-good period,
   and wants to know what in it is unusual, and when. Do NOT use to fit a detector on
@@ -39,7 +40,9 @@ your CSV ──► od: windows ─┬─► Omega 1.5 ─► PCA per channel ─
 > **Status:** `od` is on **production** (`https://platform.u1.archetypeai.app`) and batch
 > only. Verified end to end there on 2026-11-12 with a developer (non-admin) key, with the
 > same results as an earlier run. To check another deployment: `GET {root}/api/agents/blueprints/od`
-> answers 200.
+> answers 200. Per-sensor `attribution` is on **Dev** (`https://platform.dev.u1.archetypeai.app`)
+> since 2026-12-03 and verified there on 2026-12-07; where `GET …/blueprints/od` lists no
+> `attribution` value, a copy that sets it is a 400.
 
 ## When to Apply
 
@@ -132,12 +135,18 @@ client:** each is documented here or in the client's source.
 cd references
 pip install -r requirements.txt                 # archetypeai (the official client), numpy, pandas
 cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
-python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
-python review.py --out out                      # episodes, described from the data
+python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360 --sensor-attribution
+python review.py --out out                      # episodes, described from the data, with od's split
 python review.py --out out --episodes-per-week 1   # or: a review budget, and the contamination to pin it
 python grade.py --out out --events sample_data/known_events.csv     # only if records exist
 python cleanup.py --out out                     # list; --yes to delete
 ```
+
+`--sensor-attribution` adds `od`'s split of each score by sensor
+([below](#which-sensors-drove-a-score-attribution)). It needs a deployment whose `od` lists
+`attribution` (Dev as of 2026-12-07); elsewhere, drop it: everything else is the same,
+without the split. A copy of `od` keeps the values it was made with, so to run the same
+files both ways, give the second run its own `--out` and `--key`.
 
 `.env` is looked for in the current folder and its parents. A variable already exported in
 the shell **wins** over it, as in the other agent skills (a key exported for another deployment is the usual first
@@ -181,6 +190,8 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score
   Here 14 of 156 windows (9%), from the train being out of service.
 - Timestamps are the input's, in seconds. With `step_size = window_size`, windows are back
   to back: `start` of one is one sample after the `finish` of the previous.
+- With `attribution: true` only: `sensor_score_<channel>`, one per data column, in
+  `data_columns` order. [Below](#which-sensors-drove-a-score-attribution).
 
 **Check every output:** its row count is `(rows − window) // step + 1` and its last
 `finish_timestamp` is the input's last full window's end. `discover.py` does both, and
@@ -259,16 +270,68 @@ budget):
 
 **After review**, people's verdicts are labels: set it then.
 
+## Which sensors drove a score: `attribution`
+
+Set `attribution: true` in the copy's values (`discover.py --sensor-attribution`) and `od`
+splits each window's score by sensor, in a `sensor_score_<channel>` column per channel:
+
+```
+finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score,sensor_score_TP2,sensor_score_TP3,…
+1585971130.0,1585967540.0,anomaly,false,1.8059084,0.032209296,0.23815094,…
+```
+
+- **They add up to `anomaly_score − 1`, not to the score.** 1 is LOF's "as dense as its
+  neighbours"; only the excess is split. Above, 1.806 − 1 = 0.806 = the seven columns' sum.
+- **A sensor's score** is its part of the window's LOF score (its share of the window's
+  distances to its K neighbours, weighted by LOF's reach distance) less that sensor's
+  average share among those neighbours. So a sensor scores high when it makes this window
+  far from its neighbours *more than it does for them*.
+- **It can be negative**: that sensor makes the window look *more* ordinary than its
+  neighbours. Normal windows (score ≈ 1) have small scores of either sign; ignore them.
+  Read the split on flagged windows, as each sensor's share of the excess.
+- **A sensor is its Omega embedding and its 7 statistics together**: the split says
+  which sensor, not whether its shape or its level.
+- **Near-copies split evenly.** Two channels that read the same quantity get the same
+  share: on the sample, `TP3` and `Reservoirs` (correlation 0.99999) always tie. Add them.
+- **Requirements**, checked when the copy is made: `metric` `l1` or `l2` (not `cosine`),
+  and per-sensor PCA (`pca_per_sensor: true`). Both are `od`'s defaults.
+- **A failed split doesn't fail the session.** `od` posts a warning event
+  (`sensor attribution skipped: …`) and leaves the columns empty (`NaN`) while the session
+  completes. `discover.py --sensor-attribution` checks the events, that every valid window has
+  its scores and that they add up, and stops on any of them. Invalid windows have none.
+
+`review.py` adds `od`'s split to each episode when the columns are there: each channel's
+share of the episode's score above 1, and whether its top channel is the one the
+description from the data (next section) puts first. **Expect, on the sample** (Dev,
+2026-12-07; the same windows, labels and episodes as without `attribution`):
+
+```
+  1. 2020-07-15 12:51 -> 2020-07-15 16:51    4 windows  peak 4.69  Motor_current spread -12, TP2 level +9, H1 level -8
+       od: TP2 27%, H1 23%, Oil_temperature 14%  (top differs)
+  2. 2020-07-14 01:39 -> 2020-07-14 03:39    2 windows  peak 3.81  TP3 spread +27, Reservoirs spread +27, TP3 level -16
+       od: Reservoirs 26%, TP3 26%, H1 18%  (top differs)
+```
+
+Read both: they answer different questions. The description says how far each channel
+sits from the file's *usual* window, as a robust z that a channel with a tiny usual spread
+inflates. `od`'s split says which sensors set the window apart from its *nearest*
+windows. On pressure swings they agree (`TP3` and `Reservoirs`, as one sensor, first). On
+the leak-like episodes `od` spreads the score over `TP2`, `H1`, `Motor_current` and the
+reservoir pressures, none over ~27%: the episode is unusual in several sensors at once. On
+the [quickstart](https://github.com/archetypeai/label-free-anomaly-discovery-agent-example-metropt-quickstart)'s
+three files the two put the same channel first in 7 of 15 episodes.
+
 ## Turning scores into episodes (not part of the agent)
 
 `review.py` is local post-processing of `od`'s output, to hand a person something
 readable. Flagged windows that follow each other merge into an **episode**, ranked by its
 peak score; each is described from the input: every channel's level (mean) and spread (std)
 over the episode as a robust z (median and IQR over the file's valid windows), the largest
-shown. `od` itself doesn't say which channels drove a score; this describes the data, it
-isn't the agent's reasoning.
+shown. This describes the data, it isn't the agent's reasoning; for that, run `od` with
+[`attribution`](#which-sensors-drove-a-score-attribution) and `review.py` shows both.
 
-**Expect, on the sample:**
+**Expect, on the sample** (the description; with `--sensor-attribution` each episode also
+has its `od:` line, as above):
 
 ```
 === metropt3_2020-07-08_2020-07-16.csv: 142 windows scored; 12 flagged in 6 episodes
@@ -327,8 +390,12 @@ Production, 2026-11-12, developer key (and an earlier run, with the same results
   the same valid windows, every label, scores within 1.5% (Omega run on another GPU).
 - **The result `ref` is a root path**, `/api/files/fil_…/content`. Appending it to `…/api`
   gives `/api/api/…` and a 404.
+- **`attribution` (Dev, 2026-12-07, developer key):** on the sample and the quickstart's
+  three files, every valid window's sensor scores add up to `anomaly_score − 1` within
+  2×10⁻⁷, invalid windows have `NaN`, and labels are identical to a run without it (scores
+  within 0.5%). ~2 min a file.
 - **Not available:** serving (`od` needs the whole file before it can fit), Optimizations
-  and Evals, per-channel attribution in the output.
+  and Evals; `attribution` on production (as of 2026-12-07).
 
 ## Cleanup
 
