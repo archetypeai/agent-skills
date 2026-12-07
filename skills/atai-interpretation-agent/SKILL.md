@@ -237,15 +237,22 @@ they relate.** In practice:
 - **`contributing_channels`: the 2–3 channels the detection rests on.** From the detector if
   it says, or measured: each channel's level (mean) and spread (std) in the window as a robust
   z against the asset's usual window, the largest kept.
-- **When the Label-Free Anomaly Discovery Agent is the detector, take them from its sensor
-  attribution.** A copy of `od` with `attribution: true` adds a `sensor_score_<channel>` column
-  per channel, adding up to `anomaly_score − 1` (on Dev only as of 2026-12-07). Per window:
-  divide each by `anomaly_score − 1` (its share), keep the largest positive shares until they
-  cover 60% of the score above 1, at most 3. The scores say which channels, not how they
-  differ: the state's `definition` still gives each one's level or spread, whichever robust z
-  is further from usual. On the CTU quickstart's 8 fault episodes, the channels sent named the
-  faulty part in 7 with attribution and 6 with robust z (the first channel: 7 and 4); the
-  explanations named it in 7 either way, and were clearly better with attribution in 3.
+- **When the Label-Free Anomaly Discovery Agent is the detector, its sensor attribution is a
+  candidate: check it against a measure before sending it.** A copy of `od` with
+  `attribution: true` adds a `sensor_score_<channel>` column per channel, adding up to
+  `anomaly_score − 1` (on Dev only as of 2026-12-07). Per window: divide each by
+  `anomaly_score − 1` (its share), keep the largest positive shares until they cover 60% of the
+  score above 1, at most 3. The scores say what made the window unlike **the windows `od`
+  compares it with** (its LOF neighbours), not unlike usual; the state's `definition` still gives
+  each channel's level or spread, whichever robust z is further from usual. Measured on the
+  quickstarts, against robust-z channels:
+  - **CTU air-handling units, it helped.** On 8 fault episodes, the channels sent named the faulty
+    part in 7 with attribution and 6 with robust z (the first channel: 7 and 4); explanations
+    were clearly better with attribution in 3.
+  - **MetroPT compressor, it hurt.** In a long episode (a 24-hour leak), the window's neighbours
+    are the episode's own hours, so the leak's channel (`DV_pressure`, robust z +101) got a 5%
+    share and was not sent. Explanations reading the leak's signature: 2 of 5 episodes with
+    attribution, 5 of 5 without.
 - **The predicted state's `definition`: what stands out, as values in the channels' own
   units**, e.g. "`fan_exahust_air` averages 0.08 here against a usual 1.00 (much lower)". Not
   z-scores: given z-scores, the agent repeats them back. A channel that almost never moves has
