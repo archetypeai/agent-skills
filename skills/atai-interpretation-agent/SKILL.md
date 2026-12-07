@@ -8,8 +8,8 @@ description: >
   means, and an example of the normal state). Get back a short explanation in words, with
   figures measured against the reference. Covers the request schema and its rules, building
   the context that makes answers useful (command/response metadata, definitions in the
-  channels' own units, contributing channels, from the detector's own sensor attribution when it
-  has one, a matched reference), choosing which detections
+  channels' own units, contributing channels, measured or from the detector's sensor attribution
+  once checked, a matched reference), choosing which detections
   to send, how answers change as context is added, known failure modes, verified platform
   behaviour and cleanup. Use when an upstream detector (Label-Free Anomaly Discovery, Anomaly
   Discovery, Operational State Monitoring, Rare Event Detection, or your own) has flagged a
@@ -367,7 +367,7 @@ Worked examples, with the Label-Free Anomaly Discovery Agent (blueprint `od`) in
   `contributing_channels` from `od`'s sensor attribution and, side by side, from robust z
 - [interpretation-agent-example-metropt-quickstart](https://github.com/archetypeai/interpretation-agent-example-metropt-quickstart):
   a metro train's air compressor, three weeks per file, reported air leaks; 9 episodes
-  explained, and the context ladder above
+  explained, and the context ladder above, with `od`'s attribution and, side by side, robust z
 
 ## Data attribution
 
