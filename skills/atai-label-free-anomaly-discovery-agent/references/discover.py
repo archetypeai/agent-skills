@@ -4,7 +4,7 @@
     python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
     python discover.py --files a.csv b.csv --window 120 --channels p1,p2,t1 --out out
     python discover.py --files a.csv --window 360 --rerun          # new sessions even where an output exists
-    python discover.py --files a.csv --window 360 --values '{"attribution": true}' --out out-attr --key od-lfad-attr
+    python discover.py --files a.csv --window 360 --sensor-attribution --out out-attr --key od-lfad-attr
 
 Agent Lifecycle 2.0, every object in one project:
   1. project       `--project` (reused if one by that name exists)
@@ -20,7 +20,7 @@ Agent Lifecycle 2.0, every object in one project:
 Nothing is trained ahead of time and no label is sent. Ids go to <out>/discover_state.json,
 so a rerun resumes. Writes <out>/discover/od-<file>.csv:
   finish_timestamp, start_timestamp, predicted_label, invalid, anomaly_score
-and with `attribution: true` (where od has it), a sensor_score_<channel> per channel that
+and with --sensor-attribution (od's value `attribution: true`, where od has it), a sensor_score_<channel> per channel that
 splits the score above 1 by sensor. A split od can't make doesn't fail the session, it only
 warns and leaves those columns empty: this run then checks the events, that every valid
 window has its scores and that they add up to anomaly_score - 1, and stops on any of them.
@@ -165,6 +165,8 @@ def main(argv=None) -> int:
     ap.add_argument("--timestamp-col", default="timestamp")
     ap.add_argument("--channels", help="comma-separated (default: every column but the timestamp)")
     ap.add_argument("--values", default="{}", help='more od values as JSON, e.g. \'{"contamination": 0.013}\'')
+    ap.add_argument("--sensor-attribution", action="store_true",
+                    help="od's per-sensor split of each score (`attribution: true`): use its own --out and --key")
     ap.add_argument("--project", default="Label-Free Anomaly Discovery")
     ap.add_argument("--key", default="od-lfad", help="the copy's blueprint key, unique in the project")
     ap.add_argument("--out", type=Path, default=Path("out"))
@@ -176,6 +178,8 @@ def main(argv=None) -> int:
             raise SystemExit(f"{f} not found")
     header = list(pd.read_csv(a.files[0], nrows=0).columns)
     values = build_values(header, a.timestamp_col, a.channels, a.window, a.step, json.loads(a.values))
+    if a.sensor_attribution:
+        values["attribution"] = True
     a.out.mkdir(parents=True, exist_ok=True)
     state_path = a.out / "discover_state.json"
     st = json.loads(state_path.read_text()) if state_path.exists() else {}
