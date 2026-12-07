@@ -139,7 +139,7 @@ python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --wind
 python review.py --out out                      # episodes, described from the data
 python review.py --out out --episodes-per-week 1   # or: a review budget, and the contamination to pin it
 python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360 \
-    --values '{"attribution": true}' --out out-attr --key od-lfad-attr   # Dev: which sensors drove each score
+    --sensor-attribution --out out-attr --key od-lfad-attr   # Dev: which sensors drove each score
 python review.py --out out-attr                 # the same episodes, with od's split
 python grade.py --out out --events sample_data/known_events.csv     # only if records exist
 python cleanup.py --out out                     # list; --yes to delete
@@ -270,8 +270,8 @@ budget):
 
 ## Which sensors drove a score: `attribution`
 
-Set `attribution: true` in the copy's values and `od` splits each window's score by sensor,
-in a `sensor_score_<channel>` column per channel:
+Set `attribution: true` in the copy's values (`discover.py --sensor-attribution`) and `od`
+splits each window's score by sensor, in a `sensor_score_<channel>` column per channel:
 
 ```
 finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score,sensor_score_TP2,sensor_score_TP3,…
@@ -295,7 +295,7 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score,sensor_sc
   and per-sensor PCA (`pca_per_sensor: true`). Both are `od`'s defaults.
 - **A failed split doesn't fail the session.** `od` posts a warning event
   (`sensor attribution skipped: …`) and leaves the columns empty (`NaN`) while the session
-  completes. `discover.py` with `attribution` checks the events, that every valid window has
+  completes. `discover.py --sensor-attribution` checks the events, that every valid window has
   its scores and that they add up, and stops on any of them. Invalid windows have none.
 
 `review.py` adds `od`'s split to each episode when the columns are there: each channel's
