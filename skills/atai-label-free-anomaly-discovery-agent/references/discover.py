@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 import pandas as pd
+from archetypeai import ApiError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import od_api  # noqa: E402
@@ -75,7 +76,7 @@ def check_output(out: Path, src: Path, values: dict) -> str:
 
 def setup(st: dict, state_path: Path, project: str, key: str, values: dict) -> None:
     """Project, blueprint copy, package and deployment: made once, reused after."""
-    od_api.check_key()
+    agents = od_api.agents()
     if st.get("endpoint") and st["endpoint"] != od_api.root():
         raise SystemExit(f"{state_path} is for {st['endpoint']}; use another --out for {od_api.root()}")
     st["endpoint"] = od_api.root()
@@ -86,48 +87,43 @@ def setup(st: dict, state_path: Path, project: str, key: str, values: dict) -> N
     def save():
         state_path.write_text(json.dumps(st, indent=1))
     if "project" not in st:
-        st["project"] = od_api.find_project(project) or od_api.request(
-            "POST", "/projects", {"name": project, "description": "Label-Free Anomaly Discovery"})["id"]
+        st["project"] = od_api.find_project(project) or od_api.client().projects.create(
+            project, "Label-Free Anomaly Discovery")["id"]
         save()
     log(f"project    {st['project']} ({project})")
     if "blueprint" not in st:
-        found = [b for b in od_api.request("GET", f"/agents/blueprints?project_id={st['project']}&key={key}")["data"]
-                 if b.get("blueprint_key") == key]
-        if found:
+        if od_api.find_blueprint(st["project"], key):
             raise SystemExit(f"blueprint key {key!r} already exists in the project; pick another --key")
-        st["blueprint"] = od_api.request("POST", "/agents/blueprints/od/copy", {
-            "project_id": st["project"], "blueprint_key": key, "overrides": {"values": values}})["id"]
+        st["blueprint"] = agents.blueprints.copy("od", st["project"], key, overrides={"values": values})["id"]
         st["values"] = values
         save()
     log(f"blueprint  {st['blueprint']} ({key}: a copy of od, window {values['window_size']}, step {values['step_size']})")
     # A failed or deleted package never becomes ready: delete it and the deployment made from
     # it, and build a new one, so a rerun doesn't stop on it.
-    if "package" in st and od_api.status_of(f"/agents/packages/{st['package']}") in {None, *od_api.TERMINAL_BAD}:
+    if "package" in st and od_api.status_of(agents.packages.get, st["package"]) in {None, *od_api.TERMINAL_BAD}:
         log(f"package    {st['package']} failed or is gone: deleting it and building a new one")
         try:                                           # the deployment first: it holds the package
-            d = od_api.status_of(f"/agents/deployments/{st['deployment']}") if st.get("deployment") else None
+            d = od_api.status_of(agents.deployments.get, st["deployment"]) if st.get("deployment") else None
             if d is not None:
                 if d not in {"stopped", "failed"}:
-                    od_api.request("POST", f"/agents/deployments/{st['deployment']}/stop", {}, idempotent=True)
-                od_api.request("DELETE", f"/agents/deployments/{st['deployment']}", raw=True)
-            if od_api.status_of(f"/agents/packages/{st['package']}") is not None:
-                od_api.request("DELETE", f"/agents/packages/{st['package']}", raw=True)
-        except SystemExit as e:
+                    agents.deployments.stop(st["deployment"])
+                agents.deployments.delete(st["deployment"])
+            if od_api.status_of(agents.packages.get, st["package"]) is not None:
+                agents.packages.delete(st["package"])
+        except ApiError as e:
             raise SystemExit(f"{e}\nrun cleanup.py --yes, then rerun")
         for k in ("deployment", "package"):
             st.pop(k, None)
         save()
     if "package" not in st:
-        st["package"] = od_api.request("POST", "/agents/packages", {
-            "blueprint_ids": [st["blueprint"]], "target": {"kind": "platform"}, "name": key})["id"]
+        st["package"] = agents.packages.create(st["blueprint"], name=key)["id"]
         save()
-    od_api.wait(f"/agents/packages/{st['package']}", {"ready"}, label=f"package    {st['package']}")
-    if "deployment" not in st or od_api.status_of(f"/agents/deployments/{st['deployment']}") \
+    od_api.wait(agents.packages.get, st["package"], {"ready"}, label=f"package    {st['package']}")
+    if "deployment" not in st or od_api.status_of(agents.deployments.get, st["deployment"]) \
             in {None, *od_api.TERMINAL_BAD}:
-        st["deployment"] = od_api.request("POST", "/agents/deployments",
-                                          {"package_id": st["package"], "kind": "batch"})["id"]
+        st["deployment"] = agents.deployments.create(st["package"], kind="batch")["id"]
         save()
-    od_api.wait(f"/agents/deployments/{st['deployment']}", {"ready"}, label=f"deployment {st['deployment']}")
+    od_api.wait(agents.deployments.get, st["deployment"], {"ready"}, label=f"deployment {st['deployment']}")
 
 
 def main(argv=None) -> int:
@@ -168,11 +164,10 @@ def main(argv=None) -> int:
             if run.get("session"):                     # the one it replaces: cancelled if still going, and deleted
                 try:
                     od_api.end_session(run["session"])
-                except SystemExit as e:
+                except ApiError as e:
                     log(f"{src.name}: could not end {run['session']}: {e}; cleanup.py retries it")
             fid = od_api.upload(src, f"od-{src.stem}-{stamp}.csv")
-            ses = od_api.request("POST", "/agents/sessions", {
-                "deployment_id": st["deployment"], "connectors": {"source": [{"type": "file", "id": fid}]}})["id"]
+            ses = od_api.agents().sessions.create(st["deployment"], source=[fid])["id"]
             runs[str(src)] = {"file_id": fid, "session": ses, "started": stamp, "output": str(out)}
             state_path.write_text(json.dumps(st, indent=1))
             log(f"{src.name}: uploaded {fid}, session {ses}")
@@ -184,10 +179,10 @@ def main(argv=None) -> int:
             continue
         t0 = time.time()
         try:
-            ses = od_api.wait(f"/agents/sessions/{run['session']}", {"completed"}, every_s=10, timeout_s=3600,
+            ses = od_api.wait(od_api.agents().sessions.get, run["session"], {"completed"}, every_s=10, timeout_s=3600,
                               label=f"{src.name}: session {run['session']}")
         except SystemExit as e:                        # failed or timed out: the next run starts a new session
-            status = od_api.status_of(f"/agents/sessions/{run['session']}")
+            status = od_api.status_of(od_api.agents().sessions.get, run["session"])
             run["status"] = status if status in od_api.TERMINAL_BAD else "failed"
             state_path.write_text(json.dumps(st, indent=1))
             log(f"{src.name}: {e}")
@@ -219,4 +214,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except ApiError as e:
+        raise SystemExit(f"the platform refused: {e}")

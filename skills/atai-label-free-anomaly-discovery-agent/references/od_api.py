@@ -1,4 +1,5 @@
-"""A small standard-library client for the Agent Lifecycle 2.0 calls the od scripts make.
+"""The Agent Lifecycle 2.0 calls the od scripts make, on the official Archetype AI python client
+(https://github.com/archetypeai/python-client, `pip install archetypeai`).
 
 project -> copy of `od` with your values -> package -> batch deployment -> a session per
 input file -> its results. Every object lives in the project.
@@ -11,18 +12,18 @@ key's last 4 characters and where each came from.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
+import tempfile
 import time
-import urllib.error
-import urllib.request
-import uuid
 from pathlib import Path
+
+import requests
+from archetypeai import ApiError, ArchetypeAI
 
 TERMINAL_BAD = {"failed", "cancelled", "canceled", "stopped"}
 _LOADED = False
-_CHECKED = False
+_CLIENT: ArchetypeAI | None = None
 
 
 def find_dotenv(start: Path | None = None) -> Path | None:
@@ -62,124 +63,136 @@ def api() -> str:
     return root() + "/api"
 
 
-def _auth() -> dict:
-    """Auth plus X-Atai-Client, so the platform attributes these calls to the skills."""
-    return {"Authorization": f"Bearer {os.environ['ATAI_API_KEY']}", "X-Atai-Client": "agent_skills"}
+def client() -> ArchetypeAI:
+    """One client per run, tagged `agent_skills` so the platform attributes these calls to the skills.
 
-
-def check_key() -> None:
-    """One cheap call first, so a wrong key, endpoint or deployment says so plainly."""
-    global _CHECKED
-    if _CHECKED:
-        return
-    base = root()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(base + "/api/agents/sessions?limit=1", headers=_auth()),
-                                    timeout=60):
-            pass
-    except urllib.error.HTTPError as e:
-        hint = {401: "the key is not accepted there (wrong key, or a key for another deployment)",
-                403: "the key's account has no access there (an expired trial, or a missing role)",
-                404: "this deployment doesn't serve Agent Lifecycle 2.0 (/api/agents/sessions)"}
-        raise SystemExit(f"{base}: {e.code}, {hint.get(e.code, e.read()[:300].decode(errors='replace'))}. "
-                         "Check ATAI_API_KEY and ATAI_API_ENDPOINT in .env.")
-    _CHECKED = True
-
-
-def request(method: str, path: str, body=None, raw: bool = False, retries: int = 4,
-            idempotent: bool | None = None):
-    """One call; a 4xx raises SystemExit with the platform's message. GET, HEAD and DELETE
-    retry network errors and 5xx, and so do POSTs marked idempotent (cancel, stop); a create
-    POST never does, since a repeat could make a second object that nothing records."""
-    if not (method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent):
-        retries = 0
-    url = path if path.startswith("http") else api() + path
-    data = json.dumps(body).encode() if body is not None else None
-    headers = {**_auth(), **({"Content-Type": "application/json"} if data else {})}
-    for attempt in range(retries + 1):
+    The first call checks the key with one cheap request, so a wrong key, endpoint or deployment
+    says so plainly."""
+    global _CLIENT
+    if _CLIENT is None:
+        endpoint = api()                                 # loads .env first, so the key is set below
+        c = ArchetypeAI(os.environ["ATAI_API_KEY"], api_endpoint=endpoint, client="agent_skills")
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, data, headers, method=method), timeout=120) as r:
-                b = r.read()
-                return b if raw else (json.loads(b) if b else {})
-        except urllib.error.HTTPError as e:
-            if e.code < 500 or attempt == retries:
-                raise SystemExit(f"{method} {path} -> {e.code}: {e.read()[:800].decode(errors='replace')}")
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == retries:
-                raise
-        time.sleep(2 ** attempt)
+            c.agents.sessions.list(limit=1)
+        except ApiError as e:
+            raise SystemExit(f"{root()}: {e}. The key is not accepted there (a wrong key, a key for another "
+                             "deployment, an expired trial, or a deployment without Agent Lifecycle 2.0). "
+                             "Check ATAI_API_KEY and ATAI_API_ENDPOINT in .env.")
+        _CLIENT = c
+    return _CLIENT
 
 
-def upload(path: Path, name: str) -> str:
-    """POST a CSV to /api/files; returns its file id (the name). Use a new name per upload:
-    replacing a file a session is still reading can break that session."""
-    boundary = uuid.uuid4().hex
-    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
-            "Content-Type: text/csv\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    req = urllib.request.Request(api() + "/files", body, method="POST",
-                                 headers={**_auth(), "Content-Type": f"multipart/form-data; boundary={boundary}"})
-    with urllib.request.urlopen(req, timeout=600) as r:
-        return json.load(r)["file_id"]
+check_key = client
 
 
-def wait(path: str, ok: set, every_s: int = 5, timeout_s: int = 1800, label: str = "") -> dict:
-    """Poll until `status` is in `ok`; stop on a terminal failure (a session carries `error`)."""
-    t0, last = time.time(), None
-    while time.time() - t0 < timeout_s:
-        obj = request("GET", path)
-        s = obj.get("status")
-        if s != last:
-            print(f"    {label or path.rsplit('/', 1)[-1]}: {s}", flush=True)
-            last = s
-        if s in ok:
-            return obj
-        if s in TERMINAL_BAD:
-            raise SystemExit(f"{path}: {s}: {json.dumps(obj.get('error') or obj)[:800]}")
-        time.sleep(every_s)
-    raise SystemExit(f"{path}: still {last} after {timeout_s} s")
+def agents():
+    return client().agents
 
 
-def list_all(path: str) -> list:
-    """Every item of a paginated list; the cursor is opaque and passed back as is."""
-    items, after = [], ""
-    sep = "&" if "?" in path else "?"
-    while True:
-        page = request("GET", f"{path}{sep}limit=1000{after}")
-        items += page.get("data", [])
-        if not page.get("has_more"):
-            return items
-        after = f"&after={page['next_cursor']}"
+def not_found(e: ApiError) -> bool:
+    """The client's ApiError carries no HTTP status; the platform's error code says 404."""
+    return any(isinstance(x, dict) and x.get("code") == "not_found" for x in getattr(e, "errors", None) or [])
 
 
-def find_project(name: str) -> str | None:
-    found = [p for p in list_all("/projects") if p["name"] == name]
-    return found[0]["id"] if found else None
-
-
-def status_of(path: str) -> str | None:
-    """An object's status, or None once it is gone (404)."""
+def status_of(get, object_id: str) -> str | None:
+    """An object's status, or None once it is gone; `get` is e.g. agents().sessions.get."""
     try:
-        return request("GET", path).get("status")
-    except SystemExit as e:
-        if " -> 404" in str(e):
+        return get(object_id).get("status")
+    except ApiError as e:
+        if not_found(e):
             return None
         raise
 
 
+def gone(call, object_id: str) -> bool:
+    """Make a call, e.g. agents().packages.delete; True when it worked or the object is already gone."""
+    try:
+        call(object_id)
+        return True
+    except ApiError as e:
+        if not_found(e):
+            return True
+        print(f"    {e}")
+        return False
+
+
+def list_all(list_fn, **filters) -> list:
+    """Every item of a paginated list; the cursor is opaque and passed back as is."""
+    items, after = [], None
+    while True:
+        page = list_fn(limit=1000, after=after, **filters)
+        items += page.get("data", [])
+        if not page.get("has_more"):
+            return items
+        after = page["next_cursor"]
+
+
+def find_project(name: str) -> str | None:
+    found = [p for p in list_all(client().projects.list) if p["name"] == name]
+    return found[0]["id"] if found else None
+
+
+def find_blueprint(project_id: str, key: str) -> str | None:
+    found = [b for b in agents().blueprints.list(project_id=project_id, key=key)["data"]
+             if b.get("blueprint_key") == key]
+    return found[0]["id"] if found else None
+
+
+def wait(get, object_id: str, ok: set, every_s: int = 5, timeout_s: int = 1800, label: str = "") -> dict:
+    """Poll `get` (e.g. agents().sessions.get) until `status` is in `ok`; stop on a terminal failure
+    (a session carries `error`). A dropped connection or a 5xx the client gave up on is polled again."""
+    t0, last = time.time(), None
+    while time.time() - t0 < timeout_s:
+        try:
+            obj = get(object_id)
+        except (requests.ConnectionError, requests.Timeout, ValueError):
+            time.sleep(every_s)
+            continue
+        s = obj.get("status")
+        if s != last:
+            print(f"    {label or object_id}: {s}", flush=True)
+            last = s
+        if s in ok:
+            return obj
+        if s in TERMINAL_BAD:
+            raise SystemExit(f"{object_id}: {s}: {str(obj.get('error') or obj)[:800]}")
+        time.sleep(every_s)
+    raise SystemExit(f"{object_id}: still {last} after {timeout_s} s")
+
+
+def upload(path: Path, name: str) -> str:
+    """Upload a CSV under `name`; returns its file id (the name). The client sends a file under its
+    own name, so it goes up as a link named `name`. Use a new name per upload: replacing a file a
+    session is still reading can break that session."""
+    with tempfile.TemporaryDirectory() as d:
+        copy = Path(d) / name
+        try:
+            os.link(path, copy)
+        except OSError:
+            copy.write_bytes(path.read_bytes())
+        return client().files.local.upload(str(copy))["file_id"]
+
+
 def end_session(session_id: str) -> None:
     """Cancel a session still going, then delete it; one already gone counts as done."""
-    s = status_of(f"/agents/sessions/{session_id}")
+    sessions = agents().sessions
+    s = status_of(sessions.get, session_id)
     if s is None:
         return
     if s in {"pending", "running", "paused"}:
-        request("POST", f"/agents/sessions/{session_id}/cancel", {}, idempotent=True)
-    request("DELETE", f"/agents/sessions/{session_id}", raw=True)
+        sessions.cancel(session_id)
+    sessions.delete(session_id)
 
 
 def download_result(session_id: str) -> bytes:
-    """A session's output file. Its `ref` is a root path (/api/files/…/content): join it to the root."""
-    res = request("GET", f"/agents/sessions/{session_id}/results")["data"]
+    """A session's output file. Its `ref` is a root path (/api/files/…/content), which the client has
+    no method for: joined to the root and fetched with the client's own request helper."""
+    res = agents().sessions.get_results(session_id)["data"]
     if not res:
         raise SystemExit(f"session {session_id}: no results")
     ref = (res[0].get("data") or res[0])["ref"]
-    return request("GET", root() + ref if ref.startswith("/api/") else api() + ref, raw=True)
+    url = root() + ref if ref.startswith("/api/") else api() + ref
+    r = client().files.local.requests_download(url)
+    if r.status_code != 200:
+        raise SystemExit(f"session {session_id}: result download -> {r.status_code}: {r.text[:300]}")
+    return r.content

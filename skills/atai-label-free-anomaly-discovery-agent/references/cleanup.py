@@ -17,20 +17,10 @@ import json
 import sys
 from pathlib import Path
 
+from archetypeai import ApiError
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import od_api  # noqa: E402
-
-
-def call(method: str, path: str, body=None) -> bool:
-    """True when the call worked or the object is already gone (404)."""
-    try:
-        od_api.request(method, path, body, idempotent=True)   # only GET, DELETE, cancel and stop come here
-        return True
-    except SystemExit as e:
-        if " -> 404" in str(e):
-            return True
-        print(f"    {e}")
-        return False
 
 
 def main(argv=None) -> int:
@@ -42,15 +32,15 @@ def main(argv=None) -> int:
     if not path.exists():
         raise SystemExit(f"{path} not found: nothing recorded to delete")
     st = json.loads(path.read_text())
-    od_api.check_key()
+    agents = od_api.agents()
     if st.get("endpoint") and st["endpoint"] != od_api.root():
         raise SystemExit(f"{path} is for {st['endpoint']}, not {od_api.root()}")
     sessions = {r["session"] for r in st.get("runs", {}).values() if r.get("session")}
     if st.get("deployment"):
         try:
-            sessions |= {s["id"] for s in od_api.list_all(f"/agents/sessions?deployment_id={st['deployment']}")
+            sessions |= {s["id"] for s in od_api.list_all(agents.sessions.list, deployment_id=st["deployment"])
                          if s.get("deployment_id", st["deployment"]) == st["deployment"]}
-        except SystemExit:
+        except ApiError:
             pass
     plan = [*(("session", s) for s in sorted(sessions)), ("deployment", st.get("deployment")),
             ("package", st.get("package")), ("blueprint", st.get("blueprint")), ("project", st.get("project"))]
@@ -64,29 +54,30 @@ def main(argv=None) -> int:
     for kind, oid in plan:
         if kind == "session":
             try:
-                status = od_api.request("GET", f"/agents/sessions/{oid}").get("status")
-            except SystemExit:
+                status = od_api.status_of(agents.sessions.get, oid)
+            except ApiError:
                 status = None
             if status in {"pending", "running", "paused"}:
-                call("POST", f"/agents/sessions/{oid}/cancel", {})
-            done = call("DELETE", f"/agents/sessions/{oid}")
+                od_api.gone(agents.sessions.cancel, oid)
+            done = od_api.gone(agents.sessions.delete, oid)
         elif kind == "deployment":
-            call("POST", f"/agents/deployments/{oid}/stop", {})
-            done = call("DELETE", f"/agents/deployments/{oid}")
+            if od_api.status_of(agents.deployments.get, oid) not in {None, "stopped", "failed"}:
+                od_api.gone(agents.deployments.stop, oid)
+            done = od_api.gone(agents.deployments.delete, oid)
         elif kind == "package":
-            done = call("DELETE", f"/agents/packages/{oid}")
+            done = od_api.gone(agents.packages.delete, oid)
         elif kind == "blueprint":
-            done = call("DELETE", f"/agents/blueprints/{oid}")
+            done = od_api.gone(agents.blueprints.delete, oid)
         else:
             try:
-                left = od_api.request("GET", f"/agents/blueprints?project_id={oid}&limit=10")["data"]
-            except SystemExit as e:
+                left = agents.blueprints.list(project_id=oid, limit=10)["data"]
+            except ApiError as e:
                 print(f"    {e}")
                 left = None
             if left:
                 print(f"  kept    project {oid}: it still holds {len(left)} other blueprint(s)")
                 continue
-            done = left is not None and call("DELETE", f"/projects/{oid}")
+            done = left is not None and od_api.gone(od_api.client().projects.delete, oid)
         print(f"  {'deleted' if done else 'FAILED '} {kind} {oid}")
         ok &= done
     if ok:
@@ -96,4 +87,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except ApiError as e:
+        raise SystemExit(f"the platform refused: {e}")
