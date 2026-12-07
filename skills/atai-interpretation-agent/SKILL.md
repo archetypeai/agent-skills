@@ -8,7 +8,8 @@ description: >
   means, and an example of the normal state). Get back a short explanation in words, with
   figures measured against the reference. Covers the request schema and its rules, building
   the context that makes answers useful (command/response metadata, definitions in the
-  channels' own units, contributing channels, a matched reference), choosing which detections
+  channels' own units, contributing channels, measured or from the detector's sensor attribution
+  once checked, a matched reference), choosing which detections
   to send, how answers change as context is added, known failure modes, verified platform
   behaviour and cleanup. Use when an upstream detector (Label-Free Anomaly Discovery, Anomaly
   Discovery, Operational State Monitoring, Rare Event Detection, or your own) has flagged a
@@ -236,6 +237,22 @@ they relate.** In practice:
 - **`contributing_channels`: the 2–3 channels the detection rests on.** From the detector if
   it says, or measured: each channel's level (mean) and spread (std) in the window as a robust
   z against the asset's usual window, the largest kept.
+- **When the Label-Free Anomaly Discovery Agent is the detector, its sensor attribution is a
+  candidate: check it against a measure before sending it.** A copy of `od` with
+  `attribution: true` adds a `sensor_score_<channel>` column per channel, adding up to
+  `anomaly_score − 1` (on Dev only as of 2026-12-07). Per window: divide each by
+  `anomaly_score − 1` (its share), keep the largest positive shares until they cover 60% of the
+  score above 1, at most 3. The scores say what made the window unlike **the windows `od`
+  compares it with** (its LOF neighbours), not unlike usual; the state's `definition` still gives
+  each channel's level or spread, whichever robust z is further from usual. Measured on the
+  quickstarts, against robust-z channels:
+  - **CTU air-handling units, it helped.** On 8 fault episodes, the channels sent named the faulty
+    part in 7 with attribution and 6 with robust z (the first channel: 7 and 4); explanations
+    were clearly better with attribution in 3.
+  - **MetroPT compressor, it hurt.** In a long episode (a 24-hour leak), the window's neighbours
+    are the episode's own hours, so the leak's channel (`DV_pressure`, robust z +101) got a 5%
+    share and was not sent. Explanations reading the leak's signature: 2 of 5 episodes with
+    attribution, 5 of 5 without.
 - **The predicted state's `definition`: what stands out, as values in the channels' own
   units**, e.g. "`fan_exahust_air` averages 0.08 here against a usual 1.00 (much lower)". Not
   z-scores: given z-scores, the agent repeats them back. A channel that almost never moves has
@@ -298,8 +315,10 @@ Production, 2026-12-01:
   is `running` in seconds after.
 - **Latency follows the tool loop:** 2.5–4 s and ~5k prompt tokens for a 24-row, 20-channel
   window with its definition spelled out; 3–10 s and 10k–25k tokens for 360 rows × 7 channels.
-- **Answers are deterministic:** reruns, a new deployment, a new project: the same text and
-  token counts.
+- **Answers are deterministic on one platform:** reruns, a new deployment, a new project: the
+  same text and token counts. Across platforms they can differ: Dev (2026-12-07) and production
+  (2026-12-01) gave different answers to 3 of 5 byte-identical requests (the CTU quickstart's
+  context ladder, steps 1–3).
 - **`max_new_tokens` cuts the answer mid-word**, with no flag in the reply: at 64 the
   sample's answer stops at "standard deviation of 0.2". Leave the default.
 - **A busy (429) or not-ready (503) answer is retried** by the client's `sessions.interpret`
@@ -344,10 +363,11 @@ Run the tests: `python -m pytest skills/atai-interpretation-agent/tests -v`.
 
 Worked examples, with the Label-Free Anomaly Discovery Agent (blueprint `od`) in front, end to end:
 - [interpretation-agent-example-ctu-ahu-quickstart](https://github.com/archetypeai/interpretation-agent-example-ctu-ahu-quickstart):
-  four air-handling units, six months, induced faults; 20 episodes explained and graded
+  four air-handling units, six months, induced faults; 20 episodes explained and graded, with
+  `contributing_channels` from `od`'s sensor attribution and, side by side, from robust z
 - [interpretation-agent-example-metropt-quickstart](https://github.com/archetypeai/interpretation-agent-example-metropt-quickstart):
   a metro train's air compressor, three weeks per file, reported air leaks; 9 episodes
-  explained, and the context ladder above
+  explained, and the context ladder above, with `od`'s attribution and, side by side, robust z
 
 ## Data attribution
 
