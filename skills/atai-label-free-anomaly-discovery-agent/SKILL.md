@@ -9,7 +9,7 @@ description: >
   per window: no reference data, no labels, nothing trained ahead of time. Covers the calls,
   the four values to set, choosing the window, where `od` draws the line (`contamination`)
   and setting it for a review budget without labels,
-  the output schema and its checks, which sensors drove a score (`attribution`, on Dev),
+  the output schema and its checks, which sensors drove a score (`--sensor-attribution`, on Dev),
   turning scores into episodes a person can review,
   grading against maintenance records when they exist, cleanup, and measured platform
   behaviour. Use when the user has a batch of unlabeled sensor data, no known-good period,
@@ -135,16 +135,18 @@ client:** each is documented here or in the client's source.
 cd references
 pip install -r requirements.txt                 # archetypeai (the official client), numpy, pandas
 cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
-python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360
-python review.py --out out                      # episodes, described from the data
+python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360 --sensor-attribution
+python review.py --out out                      # episodes, described from the data, with od's split
 python review.py --out out --episodes-per-week 1   # or: a review budget, and the contamination to pin it
-python discover.py --files sample_data/metropt3_2020-07-08_2020-07-16.csv --window 360 \
-    --sensor-attribution --out out-attr --key od-lfad-attr   # Dev: which sensors drove each score
-python review.py --out out-attr                 # the same episodes, with od's split
 python grade.py --out out --events sample_data/known_events.csv     # only if records exist
 python cleanup.py --out out                     # list; --yes to delete
-python cleanup.py --out out-attr --yes          # and the attribution run's objects
 ```
+
+`--sensor-attribution` adds `od`'s split of each score by sensor
+([below](#which-sensors-drove-a-score-attribution)). It needs a deployment whose `od` lists
+`attribution` (Dev as of 2026-12-07); elsewhere, drop it: everything else is the same,
+without the split. A copy of `od` keeps the values it was made with, so to run the same
+files both ways, give the second run its own `--out` and `--key`.
 
 `.env` is looked for in the current folder and its parents. A variable already exported in
 the shell **wins** over it, as in the other agent skills (a key exported for another deployment is the usual first
@@ -328,7 +330,8 @@ over the episode as a robust z (median and IQR over the file's valid windows), t
 shown. This describes the data, it isn't the agent's reasoning; for that, run `od` with
 [`attribution`](#which-sensors-drove-a-score-attribution) and `review.py` shows both.
 
-**Expect, on the sample:**
+**Expect, on the sample** (the description; with `--sensor-attribution` each episode also
+has its `od:` line, as above):
 
 ```
 === metropt3_2020-07-08_2020-07-16.csv: 142 windows scored; 12 flagged in 6 episodes

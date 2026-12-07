@@ -32,6 +32,13 @@ def test_values_default_to_every_column_and_no_overlap():
     assert v["data_columns"] == ["b"] and v["step_size"] == 32 and v["contamination"] == 0.01
 
 
+
+def test_sensor_attribution_sets_od_attribution_value():
+    v = discover.build_values(["timestamp", "a"], "timestamp", None, 360, None, {}, attribution=True)
+    assert v["attribution"] is True
+    assert "attribution" not in discover.build_values(["timestamp", "a"], "timestamp", None, 360, None, {})
+
+
 @pytest.mark.parametrize("header,ts,chans,window", [
     (["time", "a"], "timestamp", None, 360),      # no timestamp column
     (["timestamp", "a"], "timestamp", "z", 360),  # unknown channel
