@@ -45,7 +45,9 @@ your context: channel metadata,          ├─► POST /agents/sessions/{id}/qu
 > **Status:** on production (`https://platform.u1.archetypeai.app`), serving only. Check with
 > `GET {root}/api/agents/blueprints/interpretation-agent` (200, `is_canonical: true`). Verified
 > end to end on production on 2026-12-01: the sample below, and both quickstarts from a clean
-> start. Model `newton-fusion:1.1-35b-a3b`, tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
+> start. The scripts on the official python client (`archetypeai` 26.12.03.0): the sample, from
+> a clean start, on 2026-12-04, with the same answer word for word. Model
+> `newton-fusion:1.1-35b-a3b`, tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
 
 ## When to Apply
 
@@ -141,11 +143,41 @@ all of these rules locally before anything is sent.
 `usage` is summed over every model turn of the request (the tool loop), so prompt tokens
 grow with the number of tool calls. No tool calls or tool results are returned.
 
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
+(26.12.03.0 or later), as the scripts here do. It builds the request and sends it:
+
+```python
+from archetypeai import ArchetypeAI, columnar_records, detection_request
+
+client = ArchetypeAI(api_key, api_endpoint="https://platform.u1.archetypeai.app/api", client="agent_skills")
+request = detection_request("anomaly", columnar_records(timestamps_ms, {"fan": fan, "fan_cmd": fan_cmd}),
+                            {"anomaly": "…", "normal": "…"}, contributing_channels=["fan"],
+                            references={"normal": columnar_records(ref_timestamps_ms, {...})},
+                            background_state="normal", sensor_metadata={...}, id="ep1")
+answer = client.agents.sessions.interpret(session_id, request)   # retries a 429 or 503
+print(answer["response"]["data"]["text"])
+```
+
+The lifecycle calls are `client.projects.create`, `client.agents.blueprints.copy`,
+`.packages.create`, `.deployments.create(..., kind="serving")`, `.sessions.create`, each with a
+`wait_until_ready` / `wait_until_running`. The client doesn't check the request: run
+`build_request.check` on it, or follow the rules in the table above. `detection_request`
+also accepts plain step timestamps and empty values, and the rules above don't allow either.
+
+**Any other language** (a web app, a TypeScript or Go service): there is no official client.
+Send the HTTP calls in [the lifecycle table](#the-lifecycle-agent-lifecycle-20-serving) and the
+JSON in [the request](#the-request) as written, with `Authorization: Bearer <key>` and
+`X-Atai-Client: agent_skills`. **Never
+guess client method names from these HTTP examples, and never guess HTTP bodies from the
+client:** each is documented here or in the client's source.
+
 ## Run it
 
 ```sh
 cd references
-pip install -r requirements.txt                 # pandas; the API calls use the standard library
+pip install -r requirements.txt                 # archetypeai (the official client), pandas
 cp .env.example .env                            # ATAI_API_KEY, ATAI_API_ENDPOINT
 python build_request.py --window sample_data/ahu1_window.csv \
     --reference normal=sample_data/ahu1_reference.csv --context sample_data/ahu1_context.json \
@@ -270,8 +302,10 @@ Production, 2026-12-01:
   token counts.
 - **`max_new_tokens` cuts the answer mid-word**, with no flag in the reply: at 64 the
   sample's answer stops at "standard deviation of 0.2". Leave the default.
-- **A busy (429) or not-ready (503) answer is retried** by `ia_api.ask` (after 5, 10, 20, 40
-  and 80 s). If it still fails, the session and deployment are fine: run again later.
+- **A busy (429) or not-ready (503) answer is retried** by the client's `sessions.interpret`
+  (as the server's `Retry-After` asks, else 1, 2, 4, … s, at most 30 s each; `interpret.py`
+  allows 8 retries, about 2 minutes). If it still fails, the session and deployment are fine:
+  run again later.
 - **A stopped serving deployment is not restarted:** the next run makes a new deployment
   of the same package. A package can't be deleted while any deployment of it exists, so
   cleanup lists them by `package_id`.
@@ -296,9 +330,9 @@ skills/atai-interpretation-agent/
 ├── SKILL.md
 ├── references/
 │   ├── .env.example         ATAI_API_KEY, ATAI_API_ENDPOINT
-│   ├── requirements.txt     pandas
-│   ├── ia_api.py            the Lifecycle 2.0 calls and the query, standard library only
-│   ├── build_request.py     CSVs + a context file → one request, checked against the platform's rules
+│   ├── requirements.txt     archetypeai (the official client), pandas
+│   ├── ia_api.py            credentials, the client, and helpers around it (pagination, "already gone")
+│   ├── build_request.py     CSVs + a context file → one request (the client's detection_request), checked against the platform's rules
 │   ├── interpret.py         project → copy → package → serving deployment → session → a query per request
 │   ├── cleanup.py           delete what interpret.py made
 │   └── sample_data/         one air-handling unit episode (CTU, CC BY 4.0): window, reference, context, expected answer

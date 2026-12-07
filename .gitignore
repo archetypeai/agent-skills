@@ -19,3 +19,6 @@ proof_input.csv
 # atai-newton-c-fine-tuning run output
 ft-state.json
 predictions_*.json
+
+# Local planning notes, not shared
+MIGRATION.md
