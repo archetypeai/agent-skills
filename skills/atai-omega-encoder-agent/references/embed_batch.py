@@ -70,9 +70,9 @@ class State:
 
 def ensure_project(st: State, name: str) -> str:
     if "project" not in st.d:
-        found = [p for p in A.list_all(f"{A.api_base()}/projects") if p["name"] == name]
-        st.d["project"] = found[0]["id"] if found else A.request(
-            "POST", f"{A.api_base()}/projects", body={"name": name, "description": "Omega Encoder agent embeddings"})["id"]
+        projects = A.client().projects
+        found = [p for p in A.list_all(projects.list) if p["name"] == name]
+        st.d["project"] = found[0]["id"] if found else projects.create(name, "Omega Encoder agent embeddings")["id"]
         st.save(); log(f"project {st.d['project']}")
     return st.d["project"]
 
@@ -81,16 +81,14 @@ def ensure_package(st: State, window: int, project_name: str, prefix: str) -> di
     """The window's blueprint copy (window and step set at copy time) and its package."""
     ws = st.d["windows"].setdefault(str(window), {})
     key = f"{prefix}-w{window}"
+    blueprints = A.agents().blueprints
     if "blueprint" not in ws:
         project = ensure_project(st, project_name)
-        found = [b for b in A.request("GET", f"{A.agents_base()}/blueprints?project_id={project}&key={key}")["data"]
-                 if b.get("blueprint_key") == key]
-        bp = found[0] if found else A.request(
-            "POST", f"{A.agents_base()}/blueprints/omega-embeddings/copy",
-            body={"project_id": project, "blueprint_key": key,
-                  "overrides": {"values": {"window_size": window, "step_size": window}}})
+        found = [b for b in blueprints.list(project_id=project, key=key)["data"] if b.get("blueprint_key") == key]
+        bp = found[0] if found else blueprints.copy(
+            "omega-embeddings", project, key, overrides={"values": {"window_size": window, "step_size": window}})
         ws["blueprint"] = bp["id"]; st.save(); log(f"blueprint {key} {bp['id']}")
-    values = A.request("GET", f"{A.agents_base()}/blueprints/{ws['blueprint']}")["document"]["values"]
+    values = blueprints.get(ws["blueprint"])["document"]["values"]
     if (values["window_size"], values["step_size"]) != (window, window):
         sys.exit(f"blueprint {key} has window {values['window_size']}, step {values['step_size']}; expected {window}")
     A.ready_package(ws, ws["blueprint"], key, st.save, log)    # a failed one is rebuilt, once
@@ -100,7 +98,7 @@ def ensure_package(st: State, window: int, project_name: str, prefix: str) -> di
 def ensure_batch(st: State, window: int, project_name: str, prefix: str) -> dict:
     ws = ensure_package(st, window, project_name, prefix)
     dpl = ws.get("deployment")
-    if not dpl or A.status_of(A.deployments_url(dpl)) not in ("ready", "deploying"):
+    if not dpl or A.status_of(A.agents().deployments.get, dpl) not in ("ready", "deploying"):
         ws["deployment"] = A.deploy(ws["package"], "batch")["id"]; st.save()   # saved before waiting
         log(f"batch deployment {ws['deployment']} (window {window})")
     A.deployment_ready(ws["deployment"])
@@ -128,22 +126,13 @@ def upload_all(st: State, paths: list[str], jobs: int = 4) -> list[str]:
 
 def fetch_all_results(session_id: str, expected: int, settle_s: int = 600) -> list[dict]:
     """Every window the session wrote, re-fetched until there are exactly `expected`: a
-    completed session can briefly return a partial result. /results is paged (100 by
-    default; one output per input file), so next_cursor is followed."""
+    completed session can briefly return a partial result."""
     deadline = time.time() + settle_s
     while True:
-        items, cursor = [], None
-        while True:
-            page = A.request("GET", f"{A.sessions_url(session_id)}/results?limit=1000"
-                             + (f"&after={cursor}" if cursor else ""))
-            items += page.get("data", [])
-            cursor = page.get("next_cursor")
-            if not page.get("has_more") or not cursor:
-                break
         rows = []
-        for it in items:
+        for it in A.results(session_id):
             ref = (it.get("data") or {}).get("ref") or it.get("ref")
-            payload = A._download(ref) if ref else None
+            payload = A.download(ref) if ref else None
             if payload:
                 rows += [json.loads(line) for line in payload.decode().splitlines() if line.strip()]
         if len(rows) == expected:
@@ -203,8 +192,8 @@ def run_role(st: State, a, m: dict, window: int, role: str) -> None:
     except Unfinished as e:                  # end and forget it: the next run opens a new session
         try:
             A.end_session(sid)
-        except SystemExit as err:
-            log(f"  could not end {sid}: {err}")
+        except (SystemExit, *A.ERRORS) as err:
+            log(f"  could not end {sid}: {str(err)[:200]}")
         ws["sessions"].pop(key, None); st.save()
         raise Unfinished(f"{role} @ {window}: {e}; rerun to start a new session") from None
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -241,7 +230,6 @@ def main() -> None:
     A.load_dotenv()
     m = json.load(open(os.path.join(a.roles, "manifest.json")))
     windows = windows_arg(a.window, m["rows"], a.eval)
-    log(f"endpoint {A.api_base()}")
     st = State(a.out)
     unfinished = []
     for window in windows:
@@ -256,4 +244,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except A.ApiError as e:
+        sys.exit(f"the platform refused: {e}")

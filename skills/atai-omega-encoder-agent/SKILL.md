@@ -14,7 +14,7 @@ description: >
   Omega embeddings from a deployed agent (batch over many files, or a serving deployment), wants to choose the
   window, or wants a detector of their own on normal-only references with a few labelled
   faults. Covers the output schemas (batch: channels by name; serving: `channel_<i>`), the
-  verified limits (batch sessions refuse `values`, a query shorter than its window is a 503,
+  verified limits (batch sessions refuse `values`, a query shorter than its window is refused,
   results paged at 100, partial results right after `completed`), and cleanup order. Do NOT
   use for direct per-window embedding calls with no deployment (`atai-newton-omega-model`), for platform-fitted detectors
   and classifiers (`atai-anomaly-discovery-agent`, `atai-operational-state-monitoring-agent`,
@@ -25,7 +25,8 @@ description: >
 # Omega Encoder Agent: Omega Embeddings over Agent Lifecycle 2.0
 
 > **Status:** verified on production (`https://platform.u1.archetypeai.app`) with a developer
-> key, 2026-11-12, with the same results as earlier runs. To check another deployment:
+> key, 2026-12-07, on the official python client: every embedding, batch and serving,
+> identical to the earlier HTTP scripts' on the same day. To check another deployment:
 > `GET {root}/api/agents/blueprints/omega-embeddings` answers 200.
 
 The **Omega Encoder agent** is the canonical `omega-embeddings` blueprint: a records source,
@@ -70,7 +71,7 @@ Worked example, the whole way, with a live app:
 - Your recordings aren't role files yet:
   [`atai-omega-encoder-agent-data-prep`](../atai-omega-encoder-agent-data-prep/SKILL.md) first.
 
-## What a developer key can do (measured on production, 2026-11-12, and earlier deployments)
+## What a developer key can do (measured on production, 2026-12-07, and earlier deployments)
 
 | | |
 |---|---|
@@ -83,7 +84,8 @@ Worked example, the whole way, with a live app:
 ## Endpoints
 
 Every call: `Authorization: Bearer <ATAI_API_KEY>` and `X-Atai-Client: agent_skills`, under `{root}/api` (`ATAI_API_ENDPOINT` may
-carry `/api` or not; `atai_api.api_base()` normalises it).
+carry `/api` or not; `atai_api.api_base()` normalises it). The scripts make these calls with
+the official python client: see [below](#in-python-or-in-another-language).
 
 | step | call |
 |---|---|
@@ -97,6 +99,62 @@ carry `/api` or not; `atai_api.api_base()` normalises it).
 | serving session | `POST /api/agents/sessions` `{deployment_id, values: {window_size, step_size}}`; poll until `running` |
 | query | `POST /api/agents/sessions/{id}/query` `{query: "", events: [{type: "data.numeric_array", event_data: {contents: [[ch0…], [ch1…], …]}}]}` |
 | end | `POST …/sessions/{id}/cancel`, `DELETE …/sessions/{id}`; `POST …/deployments/{id}/stop`, `DELETE …/deployments/{id}` |
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
+(26.12.03.0 or later), as the scripts here do:
+
+```python
+from archetypeai import ArchetypeAI
+
+endpoint = "https://platform.u1.archetypeai.app/api"
+client = ArchetypeAI(api_key, api_endpoint=endpoint, client="agent_skills")
+project = client.projects.create("Omega Encoder agent")["id"]
+blueprint = client.agents.blueprints.copy("omega-embeddings", project, "omega-encoder-w256",
+                                          overrides={"values": {"window_size": 256, "step_size": 256}})["id"]
+package = client.agents.packages.create(blueprint, name="omega-encoder-w256")["id"]
+client.agents.packages.wait_until_ready(package)
+
+# batch: one session over many files, one output per file
+batch = client.agents.deployments.create(package, kind="batch")["id"]
+client.agents.deployments.wait_until_ready(batch)
+file_id = client.files.local.upload("roles/library/library_0001.csv")["file_id"]   # uploaded under its own name
+session = client.agents.sessions.create(batch, source=[{"type": "file", "id": file_id, "format": "csv"}])["id"]
+client.agents.sessions.wait_until_done(session)
+page = client.agents.sessions.get_results(session, limit=1000)                    # follow next_cursor as after
+
+# serving: a session whose values set the window, then one query per segment
+serving = client.agents.deployments.create(package, kind="serving")["id"]
+client.agents.deployments.wait_until_ready(serving)
+live = client.agents.sessions.post_json(f"{endpoint}/agents/sessions",            # no values argument: see below
+                                        {"deployment_id": serving, "values": {"window_size": 256, "step_size": 256}})["id"]
+client.agents.sessions.wait_until_running(live)
+answer = client.agents.sessions.query(live, {"query": "", "events": [
+    {"type": "data.numeric_array", "event_data": {"contents": [[...], [...]]}}]})   # a list per channel
+```
+
+A result's `ref` has no client method: fetch `{root}{ref}` with
+`client.files.local.requests_download`, as `atai_api.download` does.
+
+**Where the client differs from the HTTP calls above:**
+- **Serving `values`:** `sessions.create` has no argument for them (nor `deployments.create`
+  for `sessions: {max, idle_timeout_secs}`). Post the body with the same client's `post_json`,
+  as `atai_api.open_session` does; it carries the key and the tag.
+- **Errors:** a 4xx raises `ApiError` with the platform's `errors` list and no status code;
+  a 404 is `errors[0].code == "not_found"`.
+- **Retries:** it sends any call again on a 5xx or a 429, up to 3 times and without waiting,
+  creates included (a repeated serving deployment holds a second worker: `cleanup.py` finds
+  it), and doesn't retry a dropped connection. `atai_api.wait` and `poll_session` poll
+  through both. `sessions.query` sends a query again on a 429 or a 503 (busy, not ready yet),
+  waiting 1, 2, 4 s; any other refusal raises `ApiError` at once.
+- **Uploads** go up under the file's own name, which is the file id.
+
+**Any other language** (a web app, a TypeScript or Go service): there is no official client.
+Send the HTTP calls in [the endpoint table](#endpoints) as written, with `Authorization:
+Bearer <key>` and `X-Atai-Client: agent_skills`. **Never guess client method names from these
+HTTP examples, and never guess HTTP bodies from the client:** each is documented here or in
+the client's source.
 
 ## Output schemas
 
@@ -140,14 +198,14 @@ there, maps windows to files, and writes `out/embed/w<W>/<role>.npz`
 (`emb [segments, windows, channels, 768]`).
 
 **Expect** (the data-prep skill's sample: 88 AURSAD tightenings, 1,024 rows each;
-production, 2026-11-12, the same as earlier runs), about a minute a session:
+production, 2026-12-07, the same as earlier runs), about 2.5 minutes a session:
 
 ```
-library @ 1024: 32 windows (32, 1, 12, 768) in 73s
-validation @ 1024: 19 windows (19, 1, 12, 768) in 47s
-library @ 512: 64 windows (32, 2, 12, 768) in 52s
+library @ 1024: 32 windows (32, 1, 12, 768) in 150s
+validation @ 1024: 19 windows (19, 1, 12, 768) in 147s
+library @ 512: 64 windows (32, 2, 12, 768) in 150s
 …
-validation @ 256: 76 windows (19, 4, 12, 768) in 49s
+validation @ 256: 76 windows (19, 4, 12, 768) in 148s
 ```
 
 ### 2. Choose the detector on validation, freeze it
@@ -174,7 +232,7 @@ python references/detect.py select --roles roles --groups groups.json
 library 32 segments, validation 19; windows [1024, 512, 256]; 192 settings tried
   window  1024  screwdriver+tool     best AUROC 0.795  (PCA 16, k 1)
   window   256  screwdriver          best AUROC 0.807  (PCA 16, k 1, match position)
-chosen and frozen: window 256, channels screwdriver, PCA 16, k 1, match position (validation AUROC 0.807); threshold 1.0486 = 5% false alarms on validation's normal segments
+chosen and frozen: window 256, channels screwdriver, PCA 16, k 1, match position (validation AUROC 0.807); threshold 1.0483 = 5% false alarms on validation's normal segments
 ```
 
 With 11 normal and 8 faulty validation segments, these numbers show the mechanics, not the
@@ -190,8 +248,8 @@ python references/detect.py test --roles roles
 python references/detect.py deliver --roles roles
 ```
 
-**Expect** (the sample, production 2026-11-12): test 0 of 8 faults caught, AUROC 0.64, no
-false alarms; delivery 1 of 5 caught, AUROC 0.92. Small samples; in the quickstart, missing screws are caught 93–100%
+**Expect** (the sample, production 2026-12-07): test 0 of 8 faults caught, AUROC 0.635, no
+false alarms; delivery 1 of 5 caught, AUROC 0.917. Small samples; in the quickstart, missing screws are caught 93–100%
 and damaged screws and extra components mostly missed.
 
 ### 4. Serve it, one segment per query
@@ -205,14 +263,14 @@ A serving deployment of the frozen window's package, a session with `values` set
 frozen window, and one `/query` per segment, scored at once and checked against the batch
 embeddings of the same segments. The session and deployment are ended however the run ends.
 
-**Expect** (the sample's delivery, 17 segments at window 256; production, 2026-11-12):
+**Expect** (the sample's delivery, 17 segments at window 256; production, 2026-12-07):
 
 ```
-serving deployment dpl_… of pkg_… ready                          (~7 s)
+serving deployment dpl_… of pkg_… ready                          (~4 s)
 serving session ses_… with values window_size=256, step_size=256: running
 17 delivery segments served in 17 queries, window 256 (4 per segment); 1 alarm(s)
-  latency per query: median 2034 ms, p95 2093 ms, max 2111 ms
-  against batch: embeddings cosine min 0.999992 over 816 window-channels; alarm identical in 17/17; score max relative difference 1.6e-04
+  latency per query: median 606 ms, p95 623 ms, max 630 ms
+  against batch: embeddings cosine min 1.000000 over 816 window-channels; alarm identical in 17/17; score max relative difference 1.3e-06
 ```
 
 `detect.py deliver --source serving` then prints the batch delivery's table, number for number.
@@ -235,12 +293,12 @@ package and a package before its blueprint, or the delete is a 409. Uploaded fil
 | Right after `completed`, `/results` can briefly be **partial** | re-fetch until the window count is what the files imply |
 | A batch session **refuses `values`** (422) | set window and step on the blueprint copy (`overrides.values`) |
 | A serving session **takes `values`** for itself only | one serving deployment serves any window: a session per window size |
-| A query **shorter than the session's window** answers **503** "deployment could not be reached" | send whole windows; make segments a multiple of every window you'll try |
+| A query **shorter than the session's window** answers **500** `agent_failed`, "the graph produced no output for this request" (a 503 "deployment could not be reached" until November 2026) | send whole windows; make segments a multiple of every window you'll try |
 | Rows past the last whole window are **dropped** | the same: whole windows |
 | Serving channels are **`channel_<i>`**, in the order sent | map them back with your channel list |
 | A serving session **closes after 30 idle minutes** (default `idle_timeout_secs: 1800`); an idle serving deployment can be stopped by the platform too | reopen a session, or a deployment; end both when done |
-| Serving deployment ready in **~5 s**; a 1,024-row, 12-channel query answered in **~0.6 s** at window 1,024, **~1.3–2.1 s** at window 256 (4 windows), with the deployment's load | |
-| Batch: **~2 min** a session of 100–150 files; ~1 min for 20–30 | |
+| Serving deployment ready in **~5 s**; a 1,024-row, 12-channel query answered in **~0.6 s** at window 1,024 or 256 (2026-12-07; 1.3–2.1 s at window 256 on 2026-11-12), with the deployment's load | |
+| Batch: **~2–2.5 min** a session, whether 20 files or 150 | |
 | A file id **is its file name**; uploading a name again replaces it | distinct names (the data-prep skill's are) |
 
 ## Pitfalls
@@ -260,11 +318,11 @@ package and a package before its blueprint, or the delete is a 409. Uploaded fil
 ```bash
 cd skills/atai-omega-encoder-agent/references
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # numpy, pandas
+pip install -r requirements.txt          # archetypeai (26.12.03.0 or later), numpy, pandas
 cp .env.example .env                     # ATAI_API_KEY, ATAI_API_ENDPOINT
 ```
 
-Run the tests (offline: no key, no network):
+Run the tests (offline: no key, no network; the client is faked):
 
 ```bash
 pip install pytest
@@ -273,8 +331,17 @@ pytest skills/atai-omega-encoder-agent/tests/ -v
 
 They check the kNN against brute force, that `select` picks the separating window and sets a
 threshold on validation's normals, that batch outputs map back to files by start time (and fail
-loudly when a window is missing), the serving query and answer shapes, and the endpoint
-normalisation.
+loudly when a window is missing), the serving query and answer shapes, the endpoint
+normalisation, the client's tag and credentials, and the session bodies.
+
+`tests/test_http_contract.py` sends the calls in the endpoint table as plain HTTP, no client,
+on a live deployment, and checks both output schemas, the paged results, that a batch session
+refuses `values`, serving against batch, and the refusal of a short query; it cleans up after
+itself:
+
+```bash
+ATAI_LIVE=1 pytest skills/atai-omega-encoder-agent/tests/test_http_contract.py -v -s
+```
 
 ## File Layout
 
@@ -282,7 +349,7 @@ normalisation.
 atai-omega-encoder-agent/
 ├── SKILL.md
 ├── references/
-│   ├── atai_api.py          # stdlib client: requests, uploads, packages, deployments, sessions, polling
+│   ├── atai_api.py          # the calls, on the official client: packages, deployments, sessions, polling
 │   ├── embed_batch.py       # Steps 1 and 3: batch embeddings per role and window
 │   ├── detect.py            # Steps 2-4: the kNN detector; select, test, deliver
 │   ├── serve.py             # Step 4: serving, one segment per query, checked against batch
@@ -290,5 +357,6 @@ atai-omega-encoder-agent/
 │   ├── requirements.txt
 │   └── .env.example
 └── tests/
-    └── test_references.py
+    ├── test_references.py   # offline
+    └── test_http_contract.py   # live: the HTTP calls as documented (ATAI_LIVE=1)
 ```
