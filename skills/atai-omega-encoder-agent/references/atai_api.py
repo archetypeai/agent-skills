@@ -24,8 +24,9 @@ from archetypeai import ApiError, ArchetypeAI
 TERMINAL = {"completed", "failed", "cancelled"}
 # X-Atai-Client: the platform attributes these calls to the skills, not an unknown client.
 CLIENT = "agent_skills"
-# What a platform call can raise: the platform's refusal (ApiError), a 5xx the client gave up on
-# after its retries (ValueError), or the network.
+# What a platform call can raise: the platform's refusal or no answer at all (ApiError, and
+# ApiConnectionError, a subclass), or, from clients before 26.12.7.0, a 5xx it gave up on
+# (ValueError) or the network itself.
 ERRORS = (ApiError, ValueError, requests.RequestException)
 _LOADED = False
 _CLIENT: ArchetypeAI | None = None
@@ -98,6 +99,16 @@ def agents():
     return client().agents
 
 
+def transient(e: Exception) -> bool:
+    """A failure worth trying again: no answer, or a 5xx the client gave up on; never a 4xx."""
+    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(e, ApiError):
+        status = getattr(e, "status_code", None)
+        return type(e).__name__ == "ApiConnectionError" or (status is not None and status >= 500)
+    return isinstance(e, ValueError)            # a client before 26.12.7.0 giving up on a 5xx
+
+
 def not_found(e: Exception) -> bool:
     """The client's ApiError carries no HTTP status; the platform's error code says 404."""
     return any(isinstance(x, dict) and x.get("code") == "not_found" for x in getattr(e, "errors", None) or [])
@@ -135,15 +146,16 @@ def list_all(list_fn, **filters) -> list:
 
 def wait(get, object_id: str, waiting: str, timeout_s: int = 600, every_s: int = 3) -> dict:
     """Poll `get` while the status is `waiting`, and return the object once it is not. A dropped
-    connection or a 5xx the client gave up on is polled again."""
+    connection or a 5xx the client gave up on is polled again; a refusal (4xx) is raised."""
     t0 = time.time()
     while True:
         try:
             obj = get(object_id)
             if obj["status"] != waiting:
                 return obj
-        except (requests.ConnectionError, requests.Timeout, ValueError):
-            pass
+        except ERRORS as e:
+            if not transient(e):
+                raise
         if time.time() - t0 > timeout_s:
             raise SystemExit(f"{object_id} still {waiting} after {timeout_s} s")
         time.sleep(every_s)
@@ -234,17 +246,19 @@ def end_deployment(deployment_id: str) -> None:
 
 
 def upload_file(path: str, retries: int = 4) -> dict:
-    """Upload a file under its own name (the file id is the name). The client does not retry a
-    network failure (a reset TLS handshake, a timeout); this does: sending the same name again
-    only replaces the file."""
+    """Upload a file under its own name (the file id is the name). The client does not resend an
+    upload that may have reached the server (a reset connection, a timeout); this does: sending
+    the same name again only replaces the file."""
     for attempt in range(retries + 1):
         try:
             return client().files.local.upload(path)
-        except (requests.ConnectionError, requests.Timeout) as e:
+        except ERRORS as e:
+            if not transient(e):
+                raise
             if attempt == retries:
                 sys.exit(f"upload of {path} failed after {retries + 1} attempts: {e}")
             wait_s = 5 * (2 ** attempt)
-            print(f"  upload of {os.path.basename(path)}: network error ({e}); retrying in {wait_s}s "
+            print(f"  upload of {os.path.basename(path)}: no answer ({str(e)[:200]}); retrying in {wait_s}s "
                   f"[{attempt + 1}/{retries}]")
             time.sleep(wait_s)
 
@@ -262,8 +276,10 @@ def poll_session(session_id: str, timeout_s: int, interval_s: int = 20) -> str:
         try:
             ses = sessions.get(session_id)
             events = sessions.get_events(session_id).get("data", [])
-        except (requests.ConnectionError, requests.Timeout, ValueError) as e:
-            print(f"  {session_id}: {e}; polling again")
+        except ERRORS as e:
+            if not transient(e):
+                raise
+            print(f"  {session_id}: {str(e)[:200]}; polling again")
             continue
         status = ses["status"]
         for ev in reversed(events):                    # newest first

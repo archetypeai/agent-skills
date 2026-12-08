@@ -103,7 +103,7 @@ the official python client: see [below](#in-python-or-in-another-language).
 ## In Python, or in another language
 
 **Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
-(26.12.03.0 or later), as the scripts here do:
+(26.12.7.0 or later), as the scripts here do:
 
 ```python
 from archetypeai import ArchetypeAI
@@ -141,13 +141,16 @@ A result's `ref` has no client method: fetch `{root}{ref}` with
 - **Serving `values`:** `sessions.create` has no argument for them (nor `deployments.create`
   for `sessions: {max, idle_timeout_secs}`). Post the body with the same client's `post_json`,
   as `atai_api.open_session` does; it carries the key and the tag.
-- **Errors:** a 4xx raises `ApiError` with the platform's `errors` list and no status code;
-  a 404 is `errors[0].code == "not_found"`.
-- **Retries:** it sends any call again on a 5xx or a 429, up to 3 times and without waiting,
-  creates included (a repeated serving deployment holds a second worker: `cleanup.py` finds
-  it), and doesn't retry a dropped connection. `atai_api.wait` and `poll_session` poll
-  through both. `sessions.query` sends a query again on a 429 or a 503 (busy, not ready yet),
-  waiting 1, 2, 4 s; any other refusal raises `ApiError` at once.
+- **Errors:** a refusal raises `ApiError` (a `ValueError`) with `status_code` and the
+  platform's `code`, e.g. `"not_found"`; no answer at all raises `ApiConnectionError`, a
+  subclass with `status_code` `None`.
+- **Retries:** a GET or DELETE is sent again on a 408, 429 or 5xx, or a dropped connection, up
+  to 3 attempts, waiting about 1, 2, 4 s. A create is sent again only when it never reached
+  the server, or was refused with a `Retry-After` (429 or 503); otherwise its error says
+  whether it may have been applied (`may_have_succeeded`): a serving deployment created twice
+  holds two workers, and `cleanup.py` finds both. `sessions.query` is sent again on a 429 or
+  503 (busy, not ready yet). `atai_api.wait`, `poll_session` and `upload_file` try again
+  through no answer or a 5xx, never through a 4xx.
 - **Uploads** go up under the file's own name, which is the file id.
 
 **Any other language** (a web app, a TypeScript or Go service): there is no official client.
@@ -318,7 +321,7 @@ package and a package before its blueprint, or the delete is a 409. Uploaded fil
 ```bash
 cd skills/atai-omega-encoder-agent/references
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt          # archetypeai (26.12.03.0 or later), numpy, pandas
+pip install -r requirements.txt          # archetypeai (26.12.7.0 or later), numpy, pandas
 cp .env.example .env                     # ATAI_API_KEY, ATAI_API_ENDPOINT
 ```
 

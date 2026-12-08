@@ -158,6 +158,18 @@ def test_a_missing_object_counts_as_gone():
     assert not A.not_found(ApiError("plain text"))
 
 
+def test_only_no_answer_or_a_5xx_is_worth_trying_again():
+    import requests
+    from archetypeai import _errors
+    assert A.transient(requests.ConnectionError("reset"))
+    assert A.transient(ValueError("Request failed after 3 attempts"))        # a client before 26.12.7.0
+    if hasattr(_errors, "ApiConnectionError"):
+        assert A.transient(_errors.ApiConnectionError("timed out"))
+        assert A.transient(ApiError({"errors": []}, status_code=502))
+        assert not A.transient(ApiError({"errors": [{"code": "not_found"}]}, status_code=404))
+    assert not A.transient(ApiError({"errors": [{"code": "conflict"}]}))
+
+
 def test_results_follow_the_cursor(monkeypatch):
     pages = {None: {"data": [{"ref": "a"}], "has_more": True, "next_cursor": "c1"},
              "c1": {"data": [{"ref": "b"}], "has_more": False}}
@@ -209,6 +221,11 @@ def test_wait_polls_through_a_dropped_connection(monkeypatch):
             raise a
         return a
     assert A.wait(get, "d", "deploying")["status"] == "ready"
+
+    def refused(oid):
+        raise ApiError({"errors": [{"code": "forbidden"}]})
+    with pytest.raises(ApiError):                          # a refusal is not polled through
+        A.wait(refused, "d", "deploying")
     with pytest.raises(SystemExit, match="not running"):
         A._must({"id": "ses_1", "status": "failed", "error": "boom"}, "running")
 
