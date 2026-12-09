@@ -38,7 +38,8 @@ your CSV ──► od: windows ─┬─► Omega 1.5 ─► PCA per channel ─
 
 > **Status:** `od` is on **production** (`https://platform.u1.archetypeai.app`) and batch
 > only. Verified end to end there on 2026-11-12 with a developer (non-admin) key, with the
-> same results as an earlier run. To check another deployment: `GET {root}/api/agents/blueprints/od`
+> same results as an earlier run; on the official python client (26.12.3.0 and 26.12.7.0) on
+> 2026-12-07, with the sample's output byte for byte the same. To check another deployment: `GET {root}/api/agents/blueprints/od`
 > answers 200.
 
 ## When to Apply
@@ -93,7 +94,7 @@ no label goes anywhere.
 ## In Python, or in another language
 
 **Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
-(26.12.03.0 or later), as the scripts here do:
+(26.12.7.0 or later), as the scripts here do:
 
 ```python
 from archetypeai import ArchetypeAI
@@ -114,10 +115,15 @@ The output's `ref` has no client method: fetch `{root}{ref}` with
 `client.files.local.requests_download`, as `od_api.download_result` does.
 
 **Where the client differs from the HTTP calls above:**
-- **Errors:** a 4xx raises `ApiError` with the platform's `errors` list and no status code;
-  a 404 is `errors[0].code == "not_found"`.
-- **Retries:** it sends any call again on a 5xx or a 429, up to 3 times and without waiting,
-  creates included, and doesn't retry a dropped connection. `od_api.wait` polls through both.
+- **Errors:** a refusal raises `ApiError` (a `ValueError`) with `status_code` and the
+  platform's `code`, e.g. `"not_found"`; no answer at all raises `ApiConnectionError`, a
+  subclass with `status_code` `None`.
+- **Retries:** a GET or DELETE is sent again on a 408, 429 or 5xx, or a dropped connection, up
+  to 3 attempts, waiting about 1, 2, 4 s. A create is sent again only when it never reached
+  the server, or was refused with a `Retry-After` (429 or 503); otherwise its error says
+  whether it may have been applied (`may_have_succeeded`). `od_api.wait` polls through no
+  answer or a 5xx, never through a 4xx.
+- **Result downloads** (`requests_download`) raise `ApiError` on anything but a 200.
 - **Uploads** go up under the file's own name: upload a copy named as the file id you want.
 
 **Any other language** (a web app, a TypeScript or Go service): there is no official client.

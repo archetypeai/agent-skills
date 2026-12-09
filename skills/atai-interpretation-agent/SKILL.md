@@ -46,7 +46,7 @@ your context: channel metadata,          ├─► POST /agents/sessions/{id}/qu
 > `GET {root}/api/agents/blueprints/interpretation-agent` (200, `is_canonical: true`). Verified
 > end to end on production on 2026-12-01: the sample below, and both quickstarts from a clean
 > start. The scripts on the official python client (`archetypeai` 26.12.03.0): the sample, from
-> a clean start, on 2026-12-04, with the same answer word for word. Model
+> a clean start, on 2026-12-04, and on 26.12.7.0 on 2026-12-07, with the same answer word for word. Model
 > `newton-fusion:1.1-35b-a3b`, tokenizer `newton-omega:1.4-85m-flat-tokenizer-v7`.
 
 ## When to Apply
@@ -146,7 +146,7 @@ grow with the number of tool calls. No tool calls or tool results are returned.
 ## In Python, or in another language
 
 **Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
-(26.12.03.0 or later), as the scripts here do. It builds the request and sends it:
+(26.12.7.0 or later), as the scripts here do. It builds the request and sends it:
 
 ```python
 from archetypeai import ArchetypeAI, columnar_records, detection_request
@@ -165,6 +165,17 @@ The lifecycle calls are `client.projects.create`, `client.agents.blueprints.copy
 `wait_until_ready` / `wait_until_running`. The client doesn't check the request: run
 `build_request.check` on it, or follow the rules in the table above. `detection_request`
 also accepts plain step timestamps and empty values, and the rules above don't allow either.
+
+**Where the client differs from the HTTP calls above:**
+- **Errors:** a refusal raises `ApiError` (a `ValueError`) with `status_code` and the
+  platform's `code`, e.g. `"not_found"`; no answer at all raises `ApiConnectionError`, a
+  subclass with `status_code` `None`.
+- **Retries:** a GET or DELETE is sent again on a 408, 429 or 5xx, or a dropped connection, up
+  to 3 attempts, waiting about 1, 2, 4 s. A create is sent again only when it never reached
+  the server, or was refused with a `Retry-After` (429 or 503); otherwise its error says
+  whether it may have been applied (`may_have_succeeded`): a serving deployment created twice
+  holds two workers, and `cleanup.py` finds both. `sessions.interpret` is sent again on a 429
+  or 503 (busy, not ready yet); a 504 is not, since the agent would run it again.
 
 **Any other language** (a web app, a TypeScript or Go service): there is no official client.
 Send the HTTP calls in [the lifecycle table](#the-lifecycle-agent-lifecycle-20-serving) and the
