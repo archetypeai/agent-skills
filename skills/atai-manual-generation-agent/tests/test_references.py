@@ -63,11 +63,6 @@ class TestEndpointResolution(unittest.TestCase):
             os.environ["ATAI_API_ENDPOINT"] = f"https://platform.u1.archetypeai.app{form}"
             self.assertEqual(mga.root(), "https://platform.u1.archetypeai.app", form)
 
-    def test_agents_and_files_live_under_api(self):
-        os.environ["ATAI_API_ENDPOINT"] = "https://platform.u1.archetypeai.app/api"
-        self.assertEqual(mga.agents_url("sessions"),
-                         "https://platform.u1.archetypeai.app/api/agents/sessions")
-
     def test_quoted_dotenv_value_is_unquoted(self):
         import tempfile
         os.environ.pop("ATAI_API_ENDPOINT", None)
@@ -297,18 +292,18 @@ class TestScoringSemantics(unittest.TestCase):
 
 
 class TestRequestShapes(unittest.TestCase):
-    def test_no_bundle_or_instance_calls_remain(self):
-        """Bundles and instances are being removed; everything goes through
-        projects, copies, packages, deployments and sessions."""
-        import re
-        self.assertIsNone(re.search(r'agents_url\(f?["\'](bundles|instances)', RUNNER_SRC))
-        self.assertIsNone(re.search(r'/logs[?"\']', RUNNER_SRC))
-        self.assertNotIn("archetypeai import", RUNNER_SRC)
-        self.assertIn('agents_url(f"blueprints/{args.blueprint}/copy")', RUNNER_SRC)
+    def test_runs_on_the_client_with_no_bundle_or_instance_calls(self):
+        """Bundles and instances are gone; everything goes through projects, copies,
+        packages, deployments and sessions, on the official client."""
+        self.assertIn("from archetypeai import", RUNNER_SRC)
+        self.assertNotIn("urllib", RUNNER_CODE)
+        for gone in ("bundles", "instances", "get_logs"):
+            self.assertNotIn(gone, RUNNER_CODE)
+        self.assertIn("A.blueprints.copy(args.blueprint, **body)", RUNNER_SRC)
 
     def test_polls_session_events_not_logs(self):
         """A session has /events and no /logs."""
-        self.assertIn('sessions/{session_id}/events?limit=100', RUNNER_SRC)
+        self.assertIn("get_events(session_id, limit=100)", RUNNER_SRC)
 
     def test_no_artifacts_map(self):
         """Unlike osm/red, the mga blueprint pins its own models."""
@@ -335,7 +330,8 @@ class TestRequestShapes(unittest.TestCase):
     def test_output_is_one_json_document_not_jsonl(self):
         """MGA reports file_extension: "json" and the body is a single object.
         A line-oriented reader works by accident on one video and breaks on two."""
-        for name in ("mga-output-current-16384.json",
+        for name in ("mga-output-2026-12-08-16384.json",
+                     "mga-output-current-16384.json",
                      "mga-output-prod-old-prompt-SHIFTED.json",
                      "mga-output-dev-old-prompt-18steps.json",
                      "mga-output-mouse-current-prompt.json",
@@ -376,6 +372,15 @@ class TestRequestShapes(unittest.TestCase):
         doc = json.load(open(os.path.join(DATA, "mga-output-current-16384.json")))
         digest = hashlib.md5(json.dumps([doc], sort_keys=True, separators=(",", ":")).encode())
         self.assertEqual(digest.hexdigest(), "866909a9315bce0e493db7ab1627749d")
+
+    def test_todays_sample_is_the_manual_both_runners_returned(self):
+        """Production, 2026-12-08, after `mga` was republished: the client and the stdlib
+        runner returned this manual, content for content."""
+        import hashlib
+        doc = json.load(open(os.path.join(DATA, "mga-output-2026-12-08-16384.json")))
+        digest = hashlib.md5(json.dumps([doc], sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual(digest.hexdigest(), "e80a07c058f96aff3563ff5183dc0525")
+        self.assertEqual(len(doc["results"]), 15)
 
     def test_previous_prompt_looped_and_current_one_does_not(self):
         """Silent 80 s clip, production, same values: the previous prompt emitted 2
@@ -428,36 +433,83 @@ class TestClientHeader(unittest.TestCase):
     """Every platform call carries X-Atai-Client: agent_skills, so the platform
     attributes skill traffic to the skills rather than to an unknown client."""
 
-    def test_platform_calls_carry_auth_and_client(self):
+    def test_the_client_is_tagged(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://x.test"}), \
+                mock.patch.object(mga, "_CLIENT", None), \
+                mock.patch("archetypeai._agents.SessionsApi.list", return_value={"data": []}), \
+                mock.patch("builtins.print"):
+            c = mga.client()
+        for api in (c.agents.sessions, c.agents.blueprints, c.projects, c.files.local):
+            self.assertEqual(api.auth_headers, {"Authorization": "Bearer k", "X-Atai-Client": "agent_skills"})
+        self.assertEqual(c.agents.sessions.api_endpoint, "https://x.test/api")
+
+    def test_a_refused_key_says_so(self):
+        from unittest import mock
+        refused = mga.ApiError({"errors": [{"code": "unauthorized"}]}, status_code=401)
+        with mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://x.test"}), \
+                mock.patch.object(mga, "_CLIENT", None), \
+                mock.patch("archetypeai._agents.SessionsApi.list", side_effect=refused), \
+                mock.patch("builtins.print"):
+            with self.assertRaises(SystemExit) as e:
+                mga.client()
+        self.assertIn("not accepted", str(e.exception))
+
+
+class TestUpload(unittest.TestCase):
+    """The client uploads a file under its own name, so it gets a link named for the upload."""
+
+    def run_upload(self, *outcomes):
         import tempfile
         from unittest import mock
-        sent = []
+        seen, it = [], iter(outcomes)
 
-        class Resp(io.BytesIO):
-            status = 200
-
-        def urlopen(req, timeout=None):
-            sent.append(req)
-            return Resp(b'{"file_id": "f"}')
+        def upload(path):
+            seen.append((os.path.basename(path), open(path, "rb").read()))
+            out = next(it)
+            if isinstance(out, Exception):
+                raise out
+            return {"file_id": os.path.basename(path)}
+        fake = type("C", (), {})()
+        fake.files = type("F", (), {})()
+        fake.files.local = type("L", (), {"upload": staticmethod(upload)})()
         with tempfile.NamedTemporaryFile(suffix=".mp4") as f, \
-                mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://x.test"}), \
-                mock.patch.object(mga.urllib.request, "urlopen", urlopen):
-            mga.request("GET", "https://x.test/api/agents/blueprints")
-            mga.upload(f.name, "clip.mp4")
-        self.assertEqual(len(sent), 2)
-        for req in sent:
-            self.assertEqual(req.get_header("Authorization"), "Bearer k")
-            self.assertEqual(req.get_header("X-atai-client"), "agent_skills")
+                mock.patch.object(mga, "client", lambda: fake), \
+                mock.patch.object(mga.time, "sleep"), mock.patch("builtins.print"):
+            f.write(b"video bytes")
+            f.flush()
+            try:
+                return mga.upload(f.name, "clip-20261208T000000Z-ab12.mp4"), seen
+            except SystemExit as e:
+                return e, seen
+
+    def test_uploads_the_video_under_the_unique_name(self):
+        file_id, seen = self.run_upload({})
+        self.assertEqual(file_id, "clip-20261208T000000Z-ab12.mp4")
+        self.assertEqual(seen, [("clip-20261208T000000Z-ab12.mp4", b"video bytes")])
+
+    def test_sends_it_again_after_no_answer_but_not_after_a_refusal(self):
+        from archetypeai import ApiConnectionError
+        file_id, seen = self.run_upload(ApiConnectionError("reset"), {})
+        self.assertEqual((file_id, len(seen)), ("clip-20261208T000000Z-ab12.mp4", 2))
+        err, seen = self.run_upload(mga.ApiError({"errors": [{"code": "unsupported"}]}, status_code=415))
+        self.assertIsInstance(err, SystemExit)
+        self.assertEqual(len(seen), 1)
 
 
 class FakeAPI:
-    """Stands in for request(): an in-memory platform that records every call."""
+    """Stands in for the client: an in-memory platform that records every call as
+    (method, path, body), the HTTP request the client would send."""
 
     def __init__(self, deployment_status="ready", package_fails=0, foreign_blueprint=False):
         self.calls, self.objs, self.n = [], {}, 0
         self.deployment_status = deployment_status
         self.package_fails = package_fails          # how many builds end `failed`
         self.foreign_blueprint = foreign_blueprint  # the key filter returns another key
+        self.projects = _Resource(self, "/projects")
+        self.agents = type("Agents", (), {})()
+        for name in ("blueprints", "packages", "deployments", "sessions"):
+            setattr(self.agents, name, _Resource(self, f"/agents/{name}"))
 
     def _new(self, prefix, **fields):
         self.n += 1
@@ -465,19 +517,16 @@ class FakeAPI:
         self.objs[obj["id"]] = obj
         return obj
 
-    def __call__(self, method, url, body=None, *, raw=False, allow_status=False, timeout=120,
-                 idempotent=None):
-        path = url.split("/api", 1)[1]
+    def call(self, method, path, body=None):
         self.calls.append((method, path, body))
         code, out = self.route(method, path, body)
-        if allow_status:
-            return code, out
-        assert code < 300, (method, path, code)
-        return out
-
+        if code >= 300:
+            raise mga.ApiError({"errors": [{"code": "not_found" if code == 404 else "refused"}]},
+                               status_code=code)
+        return out if isinstance(out, dict) else {}
     def route(self, method, path, body):
         tail = path.rsplit("/", 1)[-1].split("?")[0]
-        if method == "GET" and path.startswith("/projects"):
+        if method == "GET" and path.startswith("/projects?"):
             return 200, {"data": [], "has_more": False}
         if method == "POST" and path == "/projects":
             return 201, self._new("prj")
@@ -523,6 +572,54 @@ class FakeAPI:
         return [p for m, p, _ in self.calls if m == "POST"]
 
 
+class _Resource:
+    """One collection of the fake client: projects, blueprints, packages, ..."""
+
+    def __init__(self, api, path):
+        self.api, self.path = api, path
+
+    def get(self, obj_id):
+        return self.api.call("GET", f"{self.path}/{obj_id}")
+
+    def delete(self, obj_id):
+        return self.api.call("DELETE", f"{self.path}/{obj_id}")
+
+    def list(self, limit=None, after=None, **filters):
+        q = "&".join(f"{k}={v}" for k, v in filters.items() if v is not None)
+        return self.api.call("GET", f"{self.path}?{q or f'limit={limit}'}")
+
+    def create(self, first, description="", name=None, kind=None, source=None):
+        if self.path == "/projects":
+            body = {"name": first, "description": description}
+        elif self.path.endswith("packages"):
+            body = mga.package_body(first, (name or "").removeprefix("MGA "))
+        elif self.path.endswith("deployments"):
+            body = {"package_id": first, "kind": kind}
+        else:
+            body = {"deployment_id": first}
+            if source is not None:
+                body["connectors"] = {"source": source}
+        return self.api.call("POST", self.path, body)
+
+    def copy(self, reference, **body):
+        return self.api.call("POST", f"{self.path}/{reference}/copy", body)
+
+    def cancel(self, obj_id):
+        return self.api.call("POST", f"{self.path}/{obj_id}/cancel", {})
+
+    def stop(self, obj_id):
+        return self.api.call("POST", f"{self.path}/{obj_id}/stop", {})
+
+    def query(self, session_id, body):
+        return self.api.call("POST", f"{self.path}/{session_id}/query", body)
+
+    def get_events(self, session_id, limit=None):
+        return {"data": []}
+
+    def get_results(self, session_id):
+        return {"data": []}
+
+
 class TestLifecycle(unittest.TestCase):
     """Project -> copy -> package -> deployment -> session, against a fake API."""
 
@@ -554,7 +651,7 @@ class TestLifecycle(unittest.TestCase):
     def fake(self, **kw):
         from unittest import mock
         api = FakeAPI(**kw)
-        p = mock.patch.object(mga, "request", api)
+        p = mock.patch.object(mga, "client", lambda: api)
         p.start()
         self.addCleanup(p.stop)
         return api
@@ -595,6 +692,17 @@ class TestLifecycle(unittest.TestCase):
         mga.ensure_deployment(self.VALUES, "batch", self.args, mga.load_state(self.args.state))
         self.assertEqual(len(api.posts()), n)
 
+    def test_a_deleted_project_is_made_again(self):
+        """The state file still names a project deleted since: find or make another, not a 404."""
+        api = self.fake()
+        state = mga.load_state(self.args.state)
+        mga.ensure_deployment(self.VALUES, "batch", self.args, state)
+        old = state["project"]
+        api.objs.pop(old)
+        mga.ensure_deployment(self.VALUES, "batch", self.args, mga.load_state(self.args.state))
+        self.assertEqual(api.posts().count("/projects"), 2)
+        self.assertNotEqual(json.load(open(self.args.state))["project"], old)
+
     def test_a_failed_package_is_rebuilt_once(self):
         api = self.fake(package_fails=1)
         key, rec = mga.ensure_deployment(self.VALUES, "batch", self.args, mga.load_state(self.args.state))
@@ -614,21 +722,32 @@ class TestLifecycle(unittest.TestCase):
         self.assertIn("/agents/blueprints/mga/copy", api.posts())
         self.assertNotEqual(rec["blueprint"], "blp_other")
 
-    def test_only_safe_calls_are_retried(self):
-        """A create POST is sent once; GET, DELETE and an idempotent POST retry a 503."""
-        import urllib.error
-        from unittest import mock
-        calls = []
+    def test_only_no_answer_or_a_5xx_is_worth_trying_again(self):
+        from archetypeai import ApiConnectionError
+        import requests
+        for e in (ApiConnectionError("reset"), mga.ApiError({}, status_code=503),
+                  mga.ApiError({}, status_code=504), requests.ConnectionError(), ValueError("5xx")):
+            self.assertTrue(mga.transient(e), e)
+        for code in (400, 401, 404, 409, 422):
+            self.assertFalse(mga.transient(mga.ApiError({}, status_code=code)), code)
 
-        def unavailable(req, timeout=None):
-            calls.append(req.get_method())
-            raise urllib.error.HTTPError(req.full_url, 503, "unavailable", {}, io.BytesIO(b""))
-        with mock.patch.object(mga.urllib.request, "urlopen", unavailable):
-            for method, kw in (("POST", {}), ("GET", {}), ("POST", {"idempotent": True})):
-                calls.clear()
-                self.assertEqual(mga.request(method, "https://x/api/agents/packages", {} if method == "POST"
-                                             else None, allow_status=True, **kw)[0], 503)
-                self.assertEqual(len(calls), 1 if (method, kw) == ("POST", {}) else 5)
+    def test_a_wait_polls_through_a_5xx_and_raises_on_a_refusal(self):
+        answers = iter([mga.ApiError({}, status_code=503), {"id": "pkg_1", "status": "ready"}])
+
+        def get(_):
+            a = next(answers)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        self.assertEqual(mga.wait_for(get, "pkg_1", "ready", "building", 60)["status"], "ready")
+
+        def refused(_):
+            raise mga.ApiError({"errors": [{"code": "forbidden"}]}, status_code=403)
+        with self.assertRaises(mga.ApiError):
+            mga.wait_for(refused, "pkg_1", "ready", "building", 60)
+
+    def test_a_404_from_a_client_before_26_12_7_is_read_from_the_error_code(self):
+        self.assertEqual(mga.status_code(mga.ApiError({"errors": [{"code": "not_found"}]})), 404)
 
     def test_state_from_another_deployment_is_refused(self):
         json.dump({"endpoint": "https://elsewhere.example"}, open(self.args.state, "w"))
@@ -674,24 +793,46 @@ class TestLifecycle(unittest.TestCase):
             mga.run_serving(dict(self.VALUES), self.args, mga.load_state(self.args.state))
         self.assertIn("DELETE", [m for m, p, _ in api.calls if p.startswith("/agents/deployments/")])
 
-    def test_query_retries_a_timeout_and_stops_on_409(self):
+    def fake_query(self, *answers):
         from unittest import mock
-        answers = iter([(504, "query_timeout"), (200, {"response": {"data": []}})])
-        with mock.patch.object(mga, "request", lambda *a, **k: next(answers)):
-            self.assertEqual(mga.ask("ses_1", {}), {"response": {"data": []}})
-        with mock.patch.object(mga, "request", lambda *a, **k: (409, "no longer running")):
-            with self.assertRaises(mga.SessionGone):
-                mga.ask("ses_1", {})
+        it = iter(answers)
+
+        def query(session_id, body):
+            a = next(it)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        api = FakeAPI()
+        api.agents.sessions.query = query
+        p = mock.patch.object(mga, "client", lambda: api)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_query_retries_a_timeout_and_stops_on_409(self):
+        self.fake_query(mga.ApiError({"errors": [{"code": "query_timeout"}]}, status_code=504),
+                        {"response": {"data": []}})
+        self.assertEqual(mga.ask("ses_1", {}), {"response": {"data": []}})
+        self.fake_query(mga.ApiError({"errors": [{"code": "conflict"}]}, status_code=409))
+        with self.assertRaises(mga.SessionGone):
+            mga.ask("ses_1", {})
+
+    def test_a_bad_video_fails_only_its_own_query(self):
+        """A 400 (no video stream, decode failed) is final: it is not sent again."""
+        self.fake_query(mga.ApiError({"errors": [{"code": "bad_request"}]}, status_code=400),
+                        AssertionError("sent again"))
+        with self.assertRaises(RuntimeError):
+            mga.ask("ses_1", {})
 
     def test_poll_prints_events_oldest_first_and_returns_the_status(self):
         from unittest import mock
         events = {"data": [{"created_at": "2026-11-05T10:00:02Z", "message": "second"},
                            {"created_at": "2026-11-05T10:00:01Z", "message": "first"}]}
 
-        def fake(method, url, body=None, **kw):
-            return events if "/events" in url else {"status": "completed"}
+        api = FakeAPI()
+        api.agents.sessions.get = lambda _: {"status": "completed"}
+        api.agents.sessions.get_events = lambda _, limit=None: events
         printed = []
-        with mock.patch.object(mga, "request", fake), \
+        with mock.patch.object(mga, "client", lambda: api), \
                 mock.patch("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a)))):
             self.assertEqual(mga.poll_session("ses_1"), "completed")
         self.assertLess(printed.index(next(p for p in printed if "first" in p)),
@@ -707,7 +848,7 @@ class TestDryRun(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ("ATAI_API_KEY", "ATAI_API_ENDPOINT")}
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(mga.sys, "argv", ["run_mga_agent.py", *argv]), \
-                mock.patch.object(mga, "request", side_effect=AssertionError("no calls")), \
+                mock.patch.object(mga, "client", side_effect=AssertionError("no calls")), \
                 contextlib.redirect_stdout(buf):
             mga.main()
         return buf.getvalue()

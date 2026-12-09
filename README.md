@@ -234,7 +234,7 @@ Fit (OSM, RED and AD Path 2: your own data):
 A session can report `completed` before its last output file is fully written: check that an
 output reaches its input's end before using it, as the agent skills' runners do.
 
-The reference scripts need **Python 3.11+** (CI tests 3.11, 3.12 and 3.13). The Model and Integration skills are built on the [official Archetype AI python client](https://github.com/archetypeai/python-client) (`pip install archetypeai`), declared in each skill's `references/requirements.txt`. The agent skills (OSM, RED, AD, Label-Free AD, Omega Encoder, MGA and TVA, every path) use a small standard-library HTTP helper of their own instead, since the client doesn't cover projects, packages, deployments and sessions, or the Optimizations, Evals and promote endpoints, yet.
+The reference scripts need **Python 3.11+** (CI tests 3.11, 3.12 and 3.13). The Model and Integration skills are built on the [official Archetype AI python client](https://github.com/archetypeai/python-client) (`pip install archetypeai`), declared in each skill's `references/requirements.txt`. So are the Interpretation, Label-Free AD, Omega Encoder and MGA agent skills. The other agent skills (OSM, RED, AD and TVA) still use a small standard-library HTTP helper of their own, and are moving to the client.
 
 ## API Base URL
 
