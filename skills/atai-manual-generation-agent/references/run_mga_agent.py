@@ -386,9 +386,12 @@ def save_state(state: dict, path: str) -> None:
 
 
 def find_project(state: dict, path: str, name: str) -> str:
-    """The project, found by name or created; everything else lands in it."""
+    """The project, found by name or created; everything else lands in it. A recorded
+    project that is gone (deleted in the console, say) is found or created again."""
+    projects = client().projects
+    if state.get("project") and not alive(projects.get, state["project"]):
+        print(f"  project {state.pop('project')} is gone: finding or making another")
     if not state.get("project"):
-        projects = client().projects
         found = [p for p in list_all(projects.list) if p.get("name") == name]
         state["project"] = found[0]["id"] if found else \
             projects.create(name, description="Manual Generation agent runs")["id"]

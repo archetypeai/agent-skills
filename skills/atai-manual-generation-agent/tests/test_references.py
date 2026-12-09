@@ -526,7 +526,7 @@ class FakeAPI:
         return out if isinstance(out, dict) else {}
     def route(self, method, path, body):
         tail = path.rsplit("/", 1)[-1].split("?")[0]
-        if method == "GET" and path.startswith("/projects"):
+        if method == "GET" and path.startswith("/projects?"):
             return 200, {"data": [], "has_more": False}
         if method == "POST" and path == "/projects":
             return 201, self._new("prj")
@@ -691,6 +691,17 @@ class TestLifecycle(unittest.TestCase):
         n = len(api.posts())
         mga.ensure_deployment(self.VALUES, "batch", self.args, mga.load_state(self.args.state))
         self.assertEqual(len(api.posts()), n)
+
+    def test_a_deleted_project_is_made_again(self):
+        """The state file still names a project deleted since: find or make another, not a 404."""
+        api = self.fake()
+        state = mga.load_state(self.args.state)
+        mga.ensure_deployment(self.VALUES, "batch", self.args, state)
+        old = state["project"]
+        api.objs.pop(old)
+        mga.ensure_deployment(self.VALUES, "batch", self.args, mga.load_state(self.args.state))
+        self.assertEqual(api.posts().count("/projects"), 2)
+        self.assertNotEqual(json.load(open(self.args.state))["project"], old)
 
     def test_a_failed_package_is_rebuilt_once(self):
         api = self.fake(package_fails=1)
