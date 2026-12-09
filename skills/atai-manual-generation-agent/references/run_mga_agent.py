@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run the managed Manual Generation agent end to end, and score its output.
 
-Stdlib only: no client library, nothing to pip install. Put a .env next to where
-you run:
+On the official Archetype AI python client (`pip install -r requirements.txt`).
+Put a .env next to where you run, or in any folder above it:
 
     ATAI_API_KEY=<your API key>
     ATAI_API_ENDPOINT=https://platform.u1.archetypeai.app   # /api optional
@@ -68,17 +68,17 @@ import base64
 import csv
 import datetime
 import hashlib
-import http.client
 import json
-import mimetypes
 import os
 import re
 import signal
 import sys
+import tempfile
 import time
-import urllib.error
-import urllib.request
 import uuid
+
+import requests
+from archetypeai import ApiError, ArchetypeAI
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -133,22 +133,40 @@ TERMINAL = {"completed", "failed", "cancelled", "canceled"}
 CLIENT = "agent_skills"
 # A serving query carries the video inline, and the whole body is capped at 2 MiB.
 QUERY_BODY_CAP = 2 * 1024 * 1024
-QUERY_TIMEOUT_S = 120          # the platform's budget is 58 s; past this the request is lost
 QUERY_RETRIES = 3
+# What a platform call can raise: the platform's refusal or no answer at all (ApiError, and
+# ApiConnectionError, a subclass), or, from clients before 26.12.7.0, a 5xx it gave up on
+# (ValueError) or the network itself.
+ERRORS = (ApiError, ValueError, requests.RequestException)
+_LOADED = False
+_CLIENT: ArchetypeAI | None = None
 
 
-def load_dotenv(path: str = ".env") -> None:
-    if not os.path.exists(path):
+def find_dotenv(start: str | None = None) -> str | None:
+    """The nearest .env, from the current folder upwards."""
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        if os.path.isfile(os.path.join(d, ".env")):
+            return os.path.join(d, ".env")
+        if os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+
+
+def load_dotenv(path: str | None = None) -> None:
+    """Fill ATAI_* from `path`, or the nearest .env upwards, once. A variable already set in the
+    shell wins: check `env | grep ATAI` when a key meant for another deployment is refused.
+    A quoted value loses its quotes: `"https://…"` is not a URL."""
+    global _LOADED
+    if _LOADED and path is None:
         return
-    for line in open(path):
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, _, v = line.partition("=")
-            v = v.strip()
-            # A quoted value would otherwise keep its quotes: `"https://…"` is not a URL.
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                v = v[1:-1]
-            os.environ.setdefault(k.strip(), v)
+    _LOADED = True
+    path = path or find_dotenv()
+    if path and os.path.exists(path):
+        for line in open(path):
+            m = re.match(r"\s*(ATAI_API_KEY|ATAI_API_ENDPOINT)\s*=\s*(.*)", line)
+            if m and not os.environ.get(m[1]):     # the shell wins
+                os.environ[m[1]] = m[2].strip().strip("'\"")
 
 
 def api_root(endpoint: str) -> str:
@@ -171,102 +189,91 @@ def root() -> str:
     return api_root(endpoint)
 
 
-def api_key() -> str:
-    load_dotenv()
-    key = os.environ.get("ATAI_API_KEY")
-    if not key:
-        sys.exit("set ATAI_API_KEY (see .env.example)")
-    return key
-
-
-def authorize(req: urllib.request.Request) -> urllib.request.Request:
-    """Add the platform's auth and client headers (platform URLs only, never a presigned one)."""
-    req.add_header("Authorization", f"Bearer {api_key()}")
-    req.add_header("X-Atai-Client", CLIENT)
-    return req
-
-
-def agents_url(path: str = "") -> str:
-    """{root}/api/agents/<path>: blueprints, packages, deployments, sessions."""
-    return f"{root()}/api/agents" + (f"/{path}" if path else "")
-
-
-def request(method: str, url: str, body=None, *, raw: bool = False,
-            allow_status: bool = False, timeout: int = 120, idempotent: bool | None = None):
-    """Call the API with the bearer token.
-
-    Calls that are safe to repeat retry network errors and 502/503/504 (a ten-minute
-    poll should not die on one blip): GET, HEAD and DELETE, and POSTs marked
-    idempotent (cancel, stop). A create POST is sent once, since a repeat could
-    build a second package or deployment. allow_status=True returns (status, body)
-    instead of exiting on an HTTP error: a 404 is a finding, not a crash.
-    """
-    data = json.dumps(body).encode() if body is not None else None
-    safe = method in ("GET", "HEAD", "DELETE") if idempotent is None else idempotent
-    tries = 5 if safe else 1
-    for attempt in range(tries):
-        req = urllib.request.Request(url, data=data, method=method)
-        authorize(req)
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
+def client() -> ArchetypeAI:
+    """One client per run, tagged `agent_skills`. The first call checks the key with one cheap
+    request, so a wrong key, endpoint or deployment says so plainly."""
+    global _CLIENT
+    if _CLIENT is None:
+        base = f"{root()}/api"
+        key = os.environ.get("ATAI_API_KEY", "")
+        if not key or key.startswith("<"):
+            sys.exit("set ATAI_API_KEY and ATAI_API_ENDPOINT in .env (see .env.example)")
+        print(f"using {base} with key …{key[-4:]}")
+        c = ArchetypeAI(key, api_endpoint=base, client=CLIENT)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                payload = resp.read()
-                out = payload if raw else json.loads(payload or b"null")
-                return (resp.status, out) if allow_status else out
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
-            if e.code not in (502, 503, 504) or attempt + 1 == tries:
-                if allow_status:
-                    return e.code, detail
-                sys.exit(f"{method} {url} failed ({e.code}): {detail}")
-            reason = f"HTTP {e.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError,
-                http.client.HTTPException) as e:          # incl. a body cut off mid-transfer
-            if attempt + 1 == tries:
-                if allow_status:
-                    return 0, str(e)
-                sys.exit(f"{method} {url} failed: {e}")
-            reason = str(getattr(e, "reason", e))
-        wait = 5 * 2 ** attempt
-        print(f"  {reason}; retrying in {wait} s")
-        time.sleep(wait)
+            c.agents.sessions.list(limit=1)
+        except ApiError as e:
+            sys.exit(f"{base}: {e}. The key is not accepted there (a wrong key, a key for another "
+                     "deployment, or an expired trial). Check ATAI_API_KEY and ATAI_API_ENDPOINT.")
+        _CLIENT = c
+    return _CLIENT
 
 
-def alive(url: str) -> dict | None:
-    """The object at `url`, or None if it is gone."""
-    status, obj = request("GET", url, allow_status=True)
-    return obj if status == 200 and isinstance(obj, dict) else None
+def agents():
+    return client().agents
 
 
-def list_all(url: str) -> list[dict]:
+def transient(e: Exception) -> bool:
+    """A failure worth trying again: no answer, or a 5xx; never a 4xx."""
+    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(e, ApiError):
+        status = getattr(e, "status_code", None)
+        return type(e).__name__ == "ApiConnectionError" or (status is not None and status >= 500)
+    return isinstance(e, ValueError)            # a client before 26.12.7.0 giving up on a 5xx
+
+
+def status_code(e: Exception) -> int | None:
+    """The HTTP status of a refusal: the client's status_code, or, before 26.12.7.0, read from
+    the platform's error code."""
+    if getattr(e, "status_code", None):
+        return e.status_code
+    codes = {x.get("code") for x in getattr(e, "errors", None) or [] if isinstance(x, dict)}
+    return 404 if "not_found" in codes else None
+
+
+def alive(get, obj_id: str) -> dict | None:
+    """The object, from e.g. agents().packages.get, or None if it is gone."""
+    try:
+        return get(obj_id)
+    except ApiError as e:
+        if status_code(e) == 404:
+            return None
+        raise
+
+
+def list_all(list_fn, **filters) -> list[dict]:
     """Every item of a paginated listing. The cursor is opaque: pass it back verbatim."""
-    items, cursor = [], ""
-    sep = "&" if "?" in url else "?"
+    items, after = [], None
     while True:
-        page = request("GET", f"{url}{sep}limit=1000{cursor}")
+        page = list_fn(limit=1000, after=after, **filters)
         items += page.get("data") or []
         if not page.get("has_more"):
             return items
-        cursor = f"&after={page['next_cursor']}"
+        after = page["next_cursor"]
 
 
-def wait_for(url: str, want: str, waiting: str, timeout_s: int, every_s: int = 5,
+def wait_for(get, obj_id: str, want: str, waiting: str, timeout_s: int, every_s: int = 5,
              exit: bool = True) -> dict:
     """Poll while the status is `waiting`; exit unless it then reaches `want`
-    (exit=False: return it as it is).
+    (exit=False: return it as it is). No answer or a 5xx is polled again; a 4xx raises.
 
     A package goes building -> ready, a deployment deploying -> ready, a serving
     session pending -> running."""
     t0 = time.time()
     while True:
-        obj = request("GET", url)
-        if obj["status"] == want or (obj["status"] != waiting and not exit):
-            return obj
-        if obj["status"] != waiting:
-            sys.exit(f"{obj.get('id')} is {obj['status']}, not {want}: {obj.get('error')}")
+        try:
+            obj = get(obj_id)
+            if obj["status"] == want or (obj["status"] != waiting and not exit):
+                return obj
+            if obj["status"] != waiting:
+                sys.exit(f"{obj_id} is {obj['status']}, not {want}: {obj.get('error')}")
+        except ERRORS as e:
+            if not transient(e):
+                raise
+            print(f"  {obj_id}: {str(e)[:200]}; polling again")
         if time.time() - t0 > timeout_s:
-            sys.exit(f"{obj.get('id')} still {waiting} after {timeout_s} s")
+            sys.exit(f"{obj_id} still {waiting} after {timeout_s} s")
         time.sleep(every_s)
 
 
@@ -283,52 +290,24 @@ def upload_name(path: str) -> str:
     return f"{stem}-{stamp}-{uuid.uuid4().hex[:4]}{ext or '.mp4'}"
 
 
-class _ChainedReader:
-    """A read()-able that concatenates bytes and file objects, so a video streams
-    from disk instead of being held in memory twice inside a multipart body."""
+def upload(path: str, name: str, retries: int = 3) -> str:
+    """Upload the video as `name`; return its file_id.
 
-    def __init__(self, parts):
-        self._parts = list(parts)
-
-    def read(self, amt: int = -1) -> bytes:
-        out = b""
-        while self._parts and (amt < 0 or len(out) < amt):
-            want = -1 if amt < 0 else amt - len(out)
-            head = self._parts[0]
-            if isinstance(head, bytes):
-                chunk = head if want < 0 else head[:want]
-                self._parts[0] = head[len(chunk):]
-                if not self._parts[0]:
-                    self._parts.pop(0)
-            else:
-                chunk = head.read(want)
-                if not chunk:
-                    self._parts.pop(0)
-            out += chunk
-        return out
-
-
-def upload(path: str, name: str) -> str:
-    """POST the video to {root}/api/files as multipart; return its file_id.
-
-    The declared Content-Type is checked against an allowlist, not the bytes, so
-    an .mp4 goes as video/mp4."""
-    boundary = uuid.uuid4().hex
-    ctype = mimetypes.guess_type(path)[0] or "video/mp4"
-    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
-            f"filename=\"{name}\"\r\nContent-Type: {ctype}\r\n\r\n").encode()
-    tail = f"\r\n--{boundary}--\r\n".encode()
-    with open(path, "rb") as fh:
-        req = urllib.request.Request(f"{root()}/api/files", method="POST",
-                                     data=_ChainedReader([head, fh, tail]))
-        authorize(req)
-        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-        req.add_header("Content-Length", str(len(head) + os.path.getsize(path) + len(tail)))
-        try:
-            with urllib.request.urlopen(req, timeout=900) as resp:
-                return json.loads(resp.read())["file_id"]
-        except urllib.error.HTTPError as e:
-            sys.exit(f"upload of {path} failed ({e.code}): {e.read().decode(errors='replace')}")
+    The client uploads a file under its own basename, so it is handed a link named
+    `name`. It declares the type from the extension (.mp4 -> video/mp4: the platform
+    checks the declared type, not the bytes). A unique name makes sending it again
+    harmless, so an upload that got no answer or a 5xx is sent again."""
+    with tempfile.TemporaryDirectory() as d:
+        link = os.path.join(d, name)
+        os.symlink(os.path.abspath(path), link)
+        for attempt in range(retries + 1):
+            try:
+                return client().files.local.upload(link)["file_id"]
+            except ERRORS as e:
+                if not transient(e) or attempt == retries:
+                    sys.exit(f"upload of {path} failed: {e}")
+                print(f"  upload: {str(e)[:200]}; retrying in {5 * 2 ** attempt} s")
+                time.sleep(5 * 2 ** attempt)
 
 
 def inert_values(bp: dict, values: dict) -> list[str]:
@@ -409,10 +388,10 @@ def save_state(state: dict, path: str) -> None:
 def find_project(state: dict, path: str, name: str) -> str:
     """The project, found by name or created; everything else lands in it."""
     if not state.get("project"):
-        found = [p for p in list_all(f"{root()}/api/projects") if p.get("name") == name]
-        state["project"] = found[0]["id"] if found else request(
-            "POST", f"{root()}/api/projects",
-            {"name": name, "description": "Manual Generation agent runs"})["id"]
+        projects = client().projects
+        found = [p for p in list_all(projects.list) if p.get("name") == name]
+        state["project"] = found[0]["id"] if found else \
+            projects.create(name, description="Manual Generation agent runs")["id"]
         save_state(state, path)
         print(f"  project {state['project']} ({name})")
     return state["project"]
@@ -424,58 +403,61 @@ def ensure_deployment(values: dict, kind: str, args, state: dict) -> tuple[str, 
     Reuses whatever the state file holds that still answers and rebuilds only
     what is gone. Every id is saved BEFORE anything waits on it, so --cleanup
     finds a package or deployment whose client died."""
+    A = agents()
     key = setting_key(values, args.blueprint)
     project = find_project(state, args.state, args.project)
     rec = state["settings"].setdefault(key, {"source": args.blueprint, "values": values})
 
-    if not rec.get("blueprint") or not alive(agents_url(f"blueprints/{rec['blueprint']}")):
-        found = [b for b in request("GET", agents_url(f"blueprints?project_id={project}&key={key}")).get("data") or []
+    if not rec.get("blueprint") or not alive(A.blueprints.get, rec["blueprint"]):
+        found = [b for b in A.blueprints.list(project_id=project, key=key).get("data") or []
                  if b.get("blueprint_key") == key]
         if found:
             rec["blueprint"] = found[0]["id"]
             print(f"  reusing copy {key} ({rec['blueprint']})")
         else:
-            rec["blueprint"] = request("POST", agents_url(f"blueprints/{args.blueprint}/copy"),
-                                       copy_body(project, key, values))["id"]
+            body = copy_body(project, key, values)
+            rec["blueprint"] = A.blueprints.copy(args.blueprint, **body)["id"]
             print(f"  copied {args.blueprint} as {key} ({rec['blueprint']})")
         rec.pop("package", None)
         save_state(state, args.state)
 
     # A failed package never becomes ready: it is deleted and built again, once.
     for attempt in range(2):
-        pkg = alive(agents_url(f"packages/{rec['package']}")) if rec.get("package") else None
+        pkg = alive(A.packages.get, rec["package"]) if rec.get("package") else None
         if not pkg or pkg["status"] not in ("ready", "building"):
             if pkg:                                # failed: don't strand it
-                request("DELETE", agents_url(f"packages/{pkg['id']}"), raw=True, allow_status=True)
-            pkg = request("POST", agents_url("packages"), package_body(rec["blueprint"], key))
+                end("packages", pkg["id"])
+            pkg = A.packages.create(rec["blueprint"], name=f"MGA {key}")
             rec["package"] = pkg["id"]
             rec.pop("batch", None)
             rec.pop("serving", None)
             save_state(state, args.state)
             print(f"  package {pkg['id']} building ...")
-        pkg = wait_for(agents_url(f"packages/{rec['package']}"), "ready", "building", 900, exit=False)
+        pkg = wait_for(A.packages.get, rec["package"], "ready", "building", 900, exit=False)
         if pkg["status"] == "ready":
             break
         if pkg["status"] != "failed" or attempt:
             sys.exit(f"{rec['package']} is {pkg['status']}, not ready: {pkg.get('error')}")
         print(f"  {rec['package']} failed ({pkg.get('error')}): building a new one")
 
-    dpl = alive(agents_url(f"deployments/{rec[kind]}")) if rec.get(kind) else None
+    dpl = alive(A.deployments.get, rec[kind]) if rec.get(kind) else None
     if not dpl or dpl["status"] not in ("ready", "deploying"):
         if dpl:
             end("deployments", dpl["id"])
-        dpl = request("POST", agents_url("deployments"), {"package_id": rec["package"], "kind": kind})
+        dpl = A.deployments.create(rec["package"], kind=kind)
         rec[kind] = dpl["id"]
         save_state(state, args.state)
         print(f"  {kind} deployment {dpl['id']}"
               + (" (placing and loading the agent on a GPU worker; ~15 min)" if kind == "serving" else ""))
     if dpl["status"] != "ready":
-        wait_for(agents_url(f"deployments/{rec[kind]}"), "ready", "deploying", 1800, every_s=10)
+        wait_for(A.deployments.get, rec[kind], "ready", "deploying", 1800, every_s=10)
     return key, rec
 
 
 def open_session(deployment_id: str, args, state: dict, **info) -> str:
-    session_id = request("POST", agents_url("sessions"), session_body(deployment_id, info.get("file_id")))["id"]
+    file_id = info.get("file_id")
+    source = session_body(deployment_id, file_id).get("connectors", {}).get("source")
+    session_id = agents().sessions.create(deployment_id, source=source)["id"]
     state["sessions"][session_id] = {
         **info, "deployment": deployment_id,
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
@@ -486,15 +468,22 @@ def open_session(deployment_id: str, args, state: dict, **info) -> str:
 def end(kind: str, obj_id: str) -> bool:
     """Cancel a session still going, or stop a deployment still up, then delete it;
     a package is deleted as it is. True once it is gone (a 404 counts)."""
-    status, obj = request("GET", agents_url(f"{kind}/{obj_id}"), allow_status=True)
-    if status == 404:
+    api = getattr(agents(), kind)
+    try:
+        obj = alive(api.get, obj_id)
+        if obj is None:
+            return True
+        if kind == "sessions" and obj.get("status") not in TERMINAL:
+            api.cancel(obj_id)
+        if kind == "deployments" and obj.get("status") not in ("stopped", "failed"):
+            api.stop(obj_id)
+        api.delete(obj_id)
         return True
-    if status == 200 and kind == "sessions" and obj.get("status") not in TERMINAL:
-        request("POST", agents_url(f"sessions/{obj_id}/cancel"), {}, allow_status=True, idempotent=True)
-    if status == 200 and kind == "deployments" and obj.get("status") not in ("stopped", "failed"):
-        request("POST", agents_url(f"deployments/{obj_id}/stop"), {}, allow_status=True, idempotent=True)
-    status, _ = request("DELETE", agents_url(f"{kind}/{obj_id}"), raw=True, allow_status=True)
-    return 200 <= status < 300 or status == 404
+    except ERRORS as e:
+        if status_code(e) == 404:
+            return True
+        print(f"  {obj_id}: {str(e)[:200]}")
+        return False
 
 
 def local_time(stamp) -> str:
@@ -512,11 +501,19 @@ def poll_session(session_id: str, timeout_s: int = 3600, every_s: int = 20) -> s
     Returns `completed`, `failed`, `cancelled`, or `timeout`. A session has no
     /logs, only /events (newest first): what the platform did, not the model-load
     timings and parser warnings. An empty manual still ends `completed`."""
+    sessions = agents().sessions
     seen: set[str] = set()
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        ses = request("GET", agents_url(f"sessions/{session_id}"))
-        events = request("GET", agents_url(f"sessions/{session_id}/events?limit=100")).get("data") or []
+        try:
+            ses = sessions.get(session_id)
+            events = sessions.get_events(session_id, limit=100).get("data") or []
+        except ERRORS as e:
+            if not transient(e):
+                raise
+            print(f"  {session_id}: {str(e)[:200]}; polling again")
+            time.sleep(every_s)
+            continue
         for ev in reversed(events):
             marker = f"{ev.get('created_at')}|{ev.get('message')}"
             if marker not in seen:
@@ -541,12 +538,24 @@ def result_url(ref: str) -> str:
     return f"{root()}{ref}" if ref.startswith("/api/") else f"{root()}/api{ref}"
 
 
-def fetch_ref(ref: str) -> bytes:
+def fetch_ref(ref: str) -> bytes | None:
+    """A result's bytes, or None when the download failed (the caller fetches again).
+
+    A presigned URL gets no bearer header; a platform path goes through the client's
+    download helper (it has no method for a ref), which sends it."""
     url = result_url(ref)
-    if not url.startswith(root()):                 # presigned: no bearer header
-        with urllib.request.urlopen(url, timeout=300) as resp:
-            return resp.read()
-    return request("GET", url, raw=True, timeout=300)
+    try:
+        if not url.startswith(root()):
+            r = requests.get(url, timeout=300)
+        else:
+            r = client().files.local.requests_download(url)
+    except ERRORS as e:
+        print(f"  download of {ref} failed ({str(e)[:200]})")
+        return None
+    if r.status_code != 200:
+        print(f"  download of {ref} -> {r.status_code}")
+        return None
+    return r.content
 
 
 # The platform can report a run completed while its output file is still being
@@ -562,7 +571,7 @@ def wait_until_parses(save, out_path: str) -> bool:
         try:
             json.load(open(out_path, encoding="utf-8"))
             return True
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, OSError):
             pass
         if time.time() > deadline:
             print(f"  WARNING: the output still isn't valid JSON {OUTPUT_WAIT_S // 60} min "
@@ -575,7 +584,7 @@ def wait_until_parses(save, out_path: str) -> bool:
 
 def fetch_results(session_id: str, out_path: str) -> str | None:
     """Download the session's manual to out_path."""
-    items = request("GET", agents_url(f"sessions/{session_id}/results")).get("data") or []
+    items = agents().sessions.get_results(session_id).get("data") or []
     if not items:
         print("  no results (a failed session leaves none)")
         return None
@@ -586,10 +595,13 @@ def fetch_results(session_id: str, out_path: str) -> str | None:
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
 
     def save():
-        with open(out_path, "wb") as fh:
-            fh.write(fetch_ref(ref))
+        body = fetch_ref(ref)
+        if body is not None:
+            with open(out_path, "wb") as fh:
+                fh.write(body)
     save()
-    wait_until_parses(save, out_path)
+    if not wait_until_parses(save, out_path):
+        return out_path if os.path.exists(out_path) else None
     print(f"  saved {out_path} ({os.path.getsize(out_path)} bytes)")
     return out_path
 
@@ -606,19 +618,22 @@ class SessionGone(Exception):
 
 
 def ask(session_id: str, body: dict) -> dict:
-    """POST /query, retrying 5xx and timeouts a few times (a cold agent can 504)."""
+    """POST /query. The client sends it again on a 429 or 503; this also retries a 5xx
+    (a cold agent can 504 `query_timeout`) and no answer (the client gives up after
+    130 s), a few times. A 409 means the session is gone; any other 4xx is final."""
     for attempt in range(1, QUERY_RETRIES + 2):
         t = time.time()
-        code, answer = request("POST", agents_url(f"sessions/{session_id}/query"), body,
-                               allow_status=True, timeout=QUERY_TIMEOUT_S)
-        if code == 200:
+        try:
+            answer = agents().sessions.query(session_id, body)
             print(f"  answered in {time.time() - t:.1f} s")
             return answer
-        print(f"  {code or 'no answer'} after {time.time() - t:.0f} s: {str(answer)[:200]}")
-        if code == 409:
-            raise SessionGone(str(answer))
-        if not (code == 0 or code >= 500) or attempt > QUERY_RETRIES:
-            raise RuntimeError(f"query failed ({code}): {str(answer)[:300]}")
+        except ERRORS as e:
+            code = status_code(e)
+            print(f"  {code or 'no answer'} after {time.time() - t:.0f} s: {str(e)[:200]}")
+            if code == 409:
+                raise SessionGone(str(e)) from e
+            if not transient(e) or attempt > QUERY_RETRIES:
+                raise RuntimeError(f"query failed ({code}): {str(e)[:300]}") from e
         time.sleep(15)
 
 
@@ -784,7 +799,7 @@ def run_batch(values: dict, args, state: dict) -> int:
         steps = check_manual(saved, args) if saved else 0
         if verdict != "completed" or not steps:       # `completed` does not mean a manual
             failed += 1
-            print(f"session {verdict} — {agents_url(f'sessions/{session_id}/events')}")
+            print(f"session {verdict} — {root()}/api/agents/sessions/{session_id}/events")
     return 1 if failed else 0
 
 
@@ -798,7 +813,7 @@ def run_serving(values: dict, args, state: dict) -> int:
         size = len(json.dumps(bodies[video]))
         if size > QUERY_BODY_CAP:
             sys.exit(f"{video}: the query would be {size:,} B, over the 2 MiB cap. Re-encode "
-                     f"it smaller and keep the audio, e.g.\n  ffmpeg -i {video} -vf scale=-2:360,fps=8 "
+                     f"it smaller and keep the audio, e.g.\n  ffmpeg -i {video} -vf scale=-2:240,fps=5 "
                      f"-c:v libx264 -crf 32 -c:a aac -ac 1 -ar 16000 -b:a 24k small.mp4")
     signal.signal(signal.SIGTERM, _raise_interrupt)
     key = setting_key(values, args.blueprint)
@@ -807,7 +822,7 @@ def run_serving(values: dict, args, state: dict) -> int:
         key, rec = ensure_deployment(values, "serving", args, state)
         print(f"  serving deployment ready after {time.time() - t0:.0f} s")
         session_id = open_session(rec["serving"], args, state, setting=key, kind="serving")
-        wait_for(agents_url(f"sessions/{session_id}"), "running", "pending", 1800, every_s=10)
+        wait_for(agents().sessions.get, session_id, "running", "pending", 1800, every_s=10)
         print(f"  session {session_id} running after {time.time() - t0:.0f} s")
         for video, body in bodies.items():
             print(f"\nquerying {video} ...")
@@ -855,15 +870,16 @@ def cleanup(args) -> int:
     sessions, so ones this script never got to record are found too. The project
     and its copies stay; the next run at a setting packages its copy again."""
     state = load_state(args.state)
+    A = agents()
     targets = []                                   # (kind, id), each before what holds it
     for key, rec in state["settings"].items():
         pkg = rec.get("package")
-        if not pkg or not alive(agents_url(f"packages/{pkg}")):
+        if not pkg or not alive(A.packages.get, pkg):
             continue
-        deployments = [d["id"] for d in list_all(agents_url(f"deployments?package_id={pkg}"))]
+        deployments = [d["id"] for d in list_all(A.deployments.list, package_id=pkg)]
         deployments += [rec[k] for k in ("batch", "serving") if rec.get(k) and rec[k] not in deployments]
         targets += [("sessions", s["id"]) for d in deployments
-                    for s in list_all(agents_url(f"sessions?deployment_id={d}"))]
+                    for s in list_all(A.sessions.list, deployment_id=d)]
         targets += [("deployments", d) for d in deployments] + [("packages", pkg)]
     listed = {t[1] for t in targets}
     targets = [("sessions", s) for s in state["sessions"] if s not in listed] + targets
@@ -932,8 +948,8 @@ def dry_run(values: dict, args) -> None:
         print(f"\nper video:\n\nPOST {agents}/sessions/<id>/query")
         print(json.dumps({"model": "mga", "query": values["prompt"],
                           "file_ids": ["base64:<the mp4's bytes>"]}, indent=2))
-        print(f"\non exit: POST /sessions/<id>/cancel, DELETE /sessions/<id>, "
-              f"POST /deployments/<id>/stop, DELETE /deployments/<id>")
+        print("\non exit: POST /sessions/<id>/cancel, DELETE /sessions/<id>, "
+              "POST /deployments/<id>/stop, DELETE /deployments/<id>")
 
 
 def main() -> None:
@@ -1008,9 +1024,10 @@ def main() -> None:
 
     # Preflight BEFORE building or uploading anything: an ignored value should
     # surface in seconds, not after 10 minutes of GPU.
-    status, bp = request("GET", agents_url(f"blueprints/{args.blueprint}"), allow_status=True)
-    if status != 200:
-        sys.exit(f"blueprint {args.blueprint!r} is not visible to this key ({status}): {bp}")
+    try:
+        bp = agents().blueprints.get(args.blueprint)
+    except ApiError as e:
+        sys.exit(f"blueprint {args.blueprint!r} is not visible to this key: {e}")
     print(f"blueprint {bp['id']} (key={bp['blueprint_key']}, active={bp['is_active']})")
     if not bp["is_active"]:
         print("  WARNING: superseded blueprint. It reads back and copies normally, then the "
@@ -1033,4 +1050,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ApiError as e:
+        sys.exit(f"the platform refused: {e}")
