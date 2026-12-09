@@ -18,8 +18,10 @@ import base64
 import hashlib
 import json
 import os
+import socket
 import sys
 import time
+from urllib.parse import urlparse
 
 import numpy as np
 from archetypeai.api_client import ApiError, ArchetypeAI
@@ -140,6 +142,16 @@ def body(events: list[dict], readout: str | dict = "mean", truncate: bool = Fals
     if truncate:
         b["truncate"] = True
     return json.dumps(b).encode()
+
+
+def check_host(client: ArchetypeAI) -> None:
+    """Exit at once if the endpoint's host name doesn't resolve: a typo, not an outage, so don't retry for an hour."""
+    host = urlparse(client.api_endpoint).hostname or ""
+    try:
+        socket.getaddrinfo(host, 443)
+    except socket.gaierror:
+        sys.exit(f"cannot resolve {host!r}: check ATAI_API_ENDPOINT. A value exported in the shell wins over "
+                 f".env; `env | grep ATAI` shows it")
 
 
 def refused(error: Exception) -> bool:

@@ -50,6 +50,7 @@ def main() -> int:
         return 1
     client = api.make_client()
     print(f"endpoint {client.api_endpoint}  model {api.MODEL}", flush=True)
+    api.check_host(client)
     print(f"{len(set(d['capture']))} captures -> {len(events)} events of {events[0]['shape'][0]} complex samples "
           f"at {d['fs_hz'] / 1e6:g} MS/s; all pass check_event", flush=True)
     os.makedirs("out", exist_ok=True)

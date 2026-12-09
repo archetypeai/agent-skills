@@ -121,6 +121,11 @@ def test_make_client_requires_both(monkeypatch, tmp_path):
     assert api.make_client().api_endpoint == "https://x.test/api"
 
 
+def test_check_host_exits_on_unknown_name():
+    with pytest.raises(SystemExit, match="cannot resolve"):
+        api.check_host(ArchetypeAI("sk", api_endpoint="https://no-such-host.invalid/api"))
+
+
 # --- embed --------------------------------------------------------------------------------------
 
 def test_embed_body_route_and_order(client):
