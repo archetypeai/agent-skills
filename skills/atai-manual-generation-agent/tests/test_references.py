@@ -273,6 +273,18 @@ class TestScoringSemantics(unittest.TestCase):
         self.assertIn("text-matched recall @ IoU>=0.5: 0/11", out)
         self.assertIn("WARNING: 10 time-only match(es)", out)
 
+    def test_a_merged_step_names_both_actions(self):
+        """"Remove all the wheel nuts and the flat tire" names reference steps 5 and 6, so
+        neither is flagged as a different action; its 8 s span still keeps both under 0.5."""
+        out = self._score_output("mga-output-2026-12-08-16384.json",
+                                 "40567_i2JWkDyg26A_step_keywords.json")
+        for step in ("5", "6"):
+            line = next(l for l in out.splitlines() if l.startswith(f"  step  {step} "))
+            nxt = out.splitlines()[out.splitlines().index(line) + 1]
+            self.assertNotIn("names a different action", nxt)
+        self.assertIn("text-matched recall @ IoU>=0.5: 3/11", out)
+        self.assertIn("WARNING: 2 time-only match(es)", out)
+
     def test_scoring_reports_recall_not_precision(self):
         """A reference procedure is not an inventory, so precision would mislead."""
         out = self._score_output("mga-output-max_new_tokens2048.json")

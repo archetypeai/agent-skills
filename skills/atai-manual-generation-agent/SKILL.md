@@ -327,6 +327,10 @@ it; one run each, so not separated. Either way, **check matched texts, not only 
 `--keywords` takes `{"<step>": ["phrase", …]}` and reports the text-matched score
 next to the temporal one, flagging every time-only match whose text names a different
 action. `sample_data/40567_i2JWkDyg26A_step_keywords.json` is the set for the tire video.
+A step that merges two reference steps (*"Remove all the wheel nuts and the flat tire"*)
+names both and isn't flagged; its 8 s span, against ~2.5 s for each, still keeps both
+under IoU 0.5. A phrase list misses wordings it doesn't hold: read the flagged lines
+before trusting the warning count.
 
 ## Step 1 — Choose a video
 
