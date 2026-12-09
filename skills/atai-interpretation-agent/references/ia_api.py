@@ -78,7 +78,7 @@ def client() -> ArchetypeAI:
 
 
 def not_found(e: ApiError) -> bool:
-    """The client's ApiError carries no HTTP status; the platform's error code says 404."""
+    """A 404, read from the platform's error code (clients before 26.12.7.0 carry no HTTP status)."""
     return any(isinstance(x, dict) and x.get("code") == "not_found" for x in getattr(e, "errors", None) or [])
 
 

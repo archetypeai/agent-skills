@@ -166,6 +166,23 @@ def test_wait_polls_through_a_dropped_connection(monkeypatch):
     with pytest.raises(SystemExit, match="failed"):
         od_api.wait(lambda oid: {"status": "failed", "error": "boom"}, "ses_2", {"completed"})
 
+    def refused(oid):
+        raise ApiError({"errors": [{"code": "forbidden"}]})
+    with pytest.raises(ApiError):                          # a refusal is not polled through
+        od_api.wait(refused, "ses_3", {"completed"})
+
+
+def test_only_no_answer_or_a_5xx_is_worth_trying_again():
+    import requests
+    from archetypeai import _errors
+    assert od_api.transient(requests.ConnectionError("reset"))
+    assert od_api.transient(ValueError("Request failed after 3 attempts"))   # a client before 26.12.7.0
+    if hasattr(_errors, "ApiConnectionError"):
+        assert od_api.transient(_errors.ApiConnectionError("timed out"))
+        assert od_api.transient(ApiError({"errors": []}, status_code=502))
+        assert not od_api.transient(ApiError({"errors": [{"code": "not_found"}]}, status_code=404))
+    assert not od_api.transient(ApiError({"errors": [{"code": "conflict"}]}))
+
 
 def test_upload_sends_the_file_under_the_given_name(fresh_env, monkeypatch, tmp_path):
     sent = []
