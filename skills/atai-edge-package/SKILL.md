@@ -208,9 +208,9 @@ An image runs only on its `arch`, with its `flavor`'s runtime:
   `wolfi-cuda90`, `wolfi-cuda110` and `wolfi-cuda120` are still accepted on a request, build
   `wolfi-cuda`, and the response says `wolfi-cuda`. Packages built earlier keep reporting the name
   they were built with. Only the `docker run` flags still differ by device.
-  The Thor results on this page come from images built as `wolfi-cuda110`, before the change; the
-  `wolfi-cuda` Omega Encoder image then passed every route on a Thor (2026-12-10), with embeddings
-  identical to the earlier image's (cosine 1.000000).
+  Checked on a Jetson Thor on 2026-12-10 with `wolfi-cuda` images: the Omega Encoder passed every
+  route with embeddings identical to the `wolfi-cuda110` image's (cosine 1.000000); Fusion, TVA and
+  MGA gave the same answers, verdicts and manual, with the same load and request times.
 - A `wolfi-cuda*` image without a GPU exits at once (`libcuda.so.1` missing) and the supervisor
   restarts it, so `docker ps` still says "running". Check `docker logs`.
 - `amd64` on an Apple Silicon Mac runs only under emulation (slow); the CPU image was checked
@@ -250,6 +250,11 @@ used and GPU allocations can't take it back:
   speech-to-text service, which a device doesn't have: build with `--set transcribe_audio=false`.
 - Kernels compile on every container start (~3–4 min on a Thor): budget for it in health checks
   (`install.sh` waits up to 900 s on GPU devices).
+- **While a Newton-Fusion model loads, port 9091 doesn't answer at all** (no 503): Docker's port
+  proxy holds the connection, so a bare `curl …/readyz` hangs for the whole load. Use `--max-time 5`.
+- TVA's image carries `whisper-base` and transcribes on the device; only Fusion's `transcribe_audio`
+  needs the platform. A per-container `values: {transcribe_audio: false}` also works (Fusion isn't
+  fitted), if the image wasn't built with it.
 
 ## Raw API
 
