@@ -106,11 +106,12 @@ falls back to whatever the shell profile exports.
 
 ```bash
 bash examples/omega-encoder-agent/build.sh --env prod \
-  --source-key omega-embeddings --key omega-encoder-agent-http-minimal  cpu spark thor
+  --source-key omega-embeddings --key omega-encoder-agent-http-minimal  cpu gpu
 ```
 
 One command registers the **edge-ready copy** once (in a project "Edge Package - <agent>", found
-or created) and builds one image per device type. It records the ids in
+or created) and builds one image per flavor: `cpu` (Mac, Pi) and `gpu` (Spark and Thor: one image;
+`spark` and `thor` still work, as `gpu`). It records the ids in
 `packages.prod.<key>.env` and each image's private key in
 `delivery-prod-<key>-<flavor>/asset-key.txt`. Rerun with another flavor to add one; built ones are
 skipped. It exits 1 if any flavor wasn't built.
@@ -121,9 +122,9 @@ Per agent (each has a guide under `docs/` in the repo):
 |---|---|
 | Omega Encoder | `--source-key omega-embeddings --key omega-encoder-agent-http-minimal` |
 | Anomaly Discovery | `--source blp_<your app blueprint> --key ad-<name>-http-minimal --set output_embeddings=true` |
-| Newton Fusion | `--source-key newton-fusion-1-0 --key newton-fusion-1-0-http --transport http --set gpu_memory_utilization=0.7 --set transcribe_audio=false thor` |
-| Task Verification | `--source-key tva --key tva-http --transport http --set max_new_tokens=5760 thor` |
-| Manual Generation | `--source-key mga --key mga-http --transport http --set max_new_tokens=16384 --set min_temporal_similarity_threshold=0.0 thor` |
+| Newton Fusion | `--source-key newton-fusion-1-0 --key newton-fusion-1-0-http --transport http --set gpu_memory_utilization=0.7 --set transcribe_audio=false gpu` |
+| Task Verification | `--source-key tva --key tva-http --transport http --set max_new_tokens=5760 gpu` |
+| Manual Generation | `--source-key mga --key mga-http --transport http --set max_new_tokens=16384 --set min_temporal_similarity_threshold=0.0 gpu` |
 
 **Expect:** CPU sensor image ~1 min; GPU sensor image 1.5–3.5 min; Fusion/TVA/MGA ~25 min.
 
@@ -195,8 +196,8 @@ An image runs only on its `arch`, with its `flavor`'s runtime:
 | device | `arch` / `flavor` | `docker run` GPU flags |
 |---|---|---|
 | Apple Silicon Mac, Raspberry Pi 5, any arm64 Linux | `arm64` / `wolfi` | none |
-| NVIDIA DGX Spark (GB10) | `arm64` / `wolfi-cuda` | `--gpus all` |
-| NVIDIA Jetson AGX Thor | `arm64` / `wolfi-cuda` | `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` (Jetson refuses `--gpus`) |
+| NVIDIA DGX Spark (GB10) | `arm64` / `wolfi-cuda` (`build.sh … gpu`) | `--gpus all` |
+| NVIDIA Jetson AGX Thor | `arm64` / `wolfi-cuda`, the same image (`build.sh … gpu`) | `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` (Jetson refuses `--gpus`) |
 | x86-64 Linux | `amd64` / `wolfi` | none |
 | x86-64 Linux + NVIDIA GPU | `amd64` / `wolfi-cuda` | `--gpus all` |
 
@@ -207,7 +208,9 @@ An image runs only on its `arch`, with its `flavor`'s runtime:
   `wolfi-cuda90`, `wolfi-cuda110` and `wolfi-cuda120` are still accepted on a request, build
   `wolfi-cuda`, and the response says `wolfi-cuda`. Packages built earlier keep reporting the name
   they were built with. Only the `docker run` flags still differ by device.
-  The Thor results on this page come from images built as `wolfi-cuda110`, before the change.
+  The Thor results on this page come from images built as `wolfi-cuda110`, before the change; the
+  `wolfi-cuda` Omega Encoder image then passed every route on a Thor (2026-12-10), with embeddings
+  identical to the earlier image's (cosine 1.000000).
 - A `wolfi-cuda*` image without a GPU exits at once (`libcuda.so.1` missing) and the supervisor
   restarts it, so `docker ps` still says "running". Check `docker logs`.
 - `amd64` on an Apple Silicon Mac runs only under emulation (slow); the CPU image was checked
@@ -251,7 +254,8 @@ used and GPU allocations can't take it back:
 ## Raw API
 
 Under `{root}/api` with `Authorization: Bearer <ATAI_API_KEY>`
-([reference](https://docs.archetypeai.app/api-reference/agents/packages)):
+([reference](https://docs.archetypeai.app/api-reference/agents/packages); a curl walkthrough:
+[Edge Packages](https://docs.archetypeai.app/core-concepts/agents/edge-packages)):
 
 | step | call |
 |---|---|
@@ -280,6 +284,7 @@ Under `{root}/api` with `Authorization: Bearer <ATAI_API_KEY>`
 | 501 `not_supported` | this deployment doesn't build edge (or GPU) images | another deployment, or support |
 | 409 on download | still `building`, or `failed` | wait for `ready` |
 | 404 | the package, blueprint or project isn't visible to the key | the key's org and endpoint |
+| `/readyz` answers 503; log: blueprint `is encrypted, but no asset key was supplied` | no `AGENT_ASSET_KEY` (the container keeps running) | pass the private key line |
 | `could not unwrap the content key` at start | the image was sealed to another key | the `asset-key.txt` from that build's folder |
 | `libcuda.so.1` in logs, endless restarts | GPU image, no NVIDIA runtime | the GPU flags above |
 | `KV budget` / `leave no KV pool` at start | not enough free memory | free and flush memory; `gpu_memory_utilization` (above) |
