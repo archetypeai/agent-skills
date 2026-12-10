@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed the WIDEFT sample with OmegaRF: 180 radio bursts from 12 devices, one event each.
+"""Embed the WIDEFT sample with OmegaRF: 360 radio bursts from 12 devices, one event each.
 
     python embed_bursts.py            # --batch 8; --force to embed again
 
