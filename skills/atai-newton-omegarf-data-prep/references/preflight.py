@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only checks before OmegaRF: on the raw bursts, and on the events you are about to send.
 
-    python preflight.py prepared.npz            # --batch 16: the prepared-events checks below
+    python preflight.py prepared.npz            # --batch 8: the prepared-events checks below
 
 FAIL means the API would refuse it or the result would be meaningless (exit status 1); WARN is
 a property of the data worth knowing; INFO is context. No API key, no network.
@@ -30,9 +30,8 @@ import numpy as np
 import rf_prep
 
 MODEL = "newton-omegarf:1.0-large"
-MAX_VALUES, MAX_EVENTS, MAX_BODY, SAFE_BATCH = 8192, 32, 2 * 1024 * 1024, 16
+MAX_VALUES, MAX_EVENTS, MAX_BODY, SAFE_BATCH = 8192, 32, 2 * 1024 * 1024, 8
 DTYPE_BYTES = {"rf32_le": 4, "rf64_le": 8, "ri16_le": 2, "ri8": 1, "cf32_le": 8, "cf64_le": 16, "ci16_le": 4, "ci8": 2}
-SECONDS_PER_EVENT = 0.8           # 4,096 complex samples, 16 a request, staging, December 2026
 
 
 class Report:
@@ -138,9 +137,8 @@ def check_events(r: Report, events: list[dict], batch: int = SAFE_BATCH, fs: flo
     r.check(batch <= MAX_EVENTS, "events per request", f"{batch} of {MAX_EVENTS}", f"{batch} > {MAX_EVENTS}: refused (400)")
     r.check(body < MAX_BODY, "request body < 2 MiB", f"largest {body / 1e6:.2f} MB", f"largest {body / 1e6:.2f} MB: 413")
     if batch > SAFE_BATCH:
-        r.add("WARN", "request time", f"{batch} events a request has timed out on staging (504); {SAFE_BATCH} has not")
-    r.add("INFO", "embedding time", f"{len(batches)} requests, about {len(events) * SECONDS_PER_EVENT / 60:.0f} min "
-          f"at {SECONDS_PER_EVENT} s an event (4,096 complex samples; other sizes differ)")
+        r.add("WARN", "request time", f"{batch} events a request can exceed the model's time budget of about a minute (504); {SAFE_BATCH} has not")
+    r.add("INFO", "requests", f"{len(batches)} of up to {batch} events, one at a time")
 
 
 def iq_event(x: np.ndarray, fs: float, fc: float) -> dict:

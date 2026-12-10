@@ -6,7 +6,7 @@ event, in order. No session, project or upload.
 
     events = [iq_event(x, sample_rate_hz=28e6, center_hz=2.44e9) for x in slices]
     client = make_client()
-    vectors = embed_all(client, events, cache="out/embeddings.npz")    # batches of 16, resumable
+    vectors = embed_all(client, events, cache="out/embeddings.npz")    # batches of 8, resumable
 
 Credentials: ATAI_API_KEY and ATAI_API_ENDPOINT, both required (no default endpoint). A `.env`
 found by walking up from the working directory fills them in if python-dotenv is installed; a
@@ -32,7 +32,7 @@ DEPTH = 24                   # encoder blocks, for readout {"layers": {"blocks":
 MAX_EVENTS = 32              # per request; more is refused (400)
 MAX_VALUES = 8192            # positions per event (a complex sample is one), all axes multiplied
 MAX_BODY = 2 * 1024 * 1024   # request body; larger is refused before the model (413)
-BATCH = 16                   # events per request; larger requests have timed out on staging (504)
+BATCH = 8                    # events per request; 16 used most of the ~1 min time budget (504 past it)
 RETRIES = 6                  # attempts per request; the client retries 408/429/5xx with backoff
 
 # SigMF sample types the route accepts: numpy dtype of one scalar, scalars per position.

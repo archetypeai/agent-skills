@@ -10,7 +10,7 @@ description: >
   `.cfile`, spectrograms) and asks for OmegaRF, RF embeddings or RF fingerprinting on the
   Inference API. Covers the event shape (dtype, axes, labels, phys, medium), the limits
   (8,192 values an event, 32 events and 2 MiB a request, 504 time budget), readouts,
-  resumable batch embedding, measured speed, and an honest library/test protocol with a
+  resumable batch embedding and an honest library/test protocol with a
   baseline and a level-only reference. Prepare raw recordings into events first with
   `atai-newton-omegarf-data-prep`. Do NOT use for real-valued sensor time-series
   (`atai-newton-omega-inference-api`), or for text, images or video
@@ -33,7 +33,7 @@ This takes **one stateless call**: no session, project, upload or blueprint.
 - The data is real-valued sensor channels (vibration, current, temperature): use [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
 - The recordings aren't yet cut into events: do that first with [`atai-newton-omegarf-data-prep`](../atai-newton-omegarf-data-prep/SKILL.md). It covers finding the signal in time and frequency, the input form, duplicates, splits and preflights.
 
-**Availability (December 2026):** OmegaRF is served on **staging** (`https://platform.stage.u1.archetypeai.app/api`) and needs a staging key. Free-trial keys (`try.archetypeai.app`) are refused. A model not offered in an environment answers `404`. Every figure below was measured on staging.
+**Availability (December 2026):** OmegaRF is served on **production** (`https://platform.u1.archetypeai.app/api`). Free-trial keys (`try.archetypeai.app`) are refused. A model not offered in an environment answers `404`.
 
 ## The call
 
@@ -100,21 +100,13 @@ Blocks past 23, empty lists or repeated blocks are refused (`400`). On every tas
 | model at capacity | `429 agent_at_capacity` or `503 node_at_capacity`: retry with backoff |
 | model failed it | `500 agent_failed`. The same request fails the same way |
 
-**Send 16 events per request, one request at a time.** On staging, four requests at once ran out of the time budget (`504`), and so did larger requests. One at a time, 16 events per request, nothing timed out over 4,410 events.
+**Send 8 events per request, one request at a time.** A request has a time budget of about a minute (`504 query_timeout` past it). 16 events of 4,096 complex samples took most of it on their own, and with a second request running at the same time every request timed out. Events that cost more (8,192 samples, a two-channel waveform) need fewer per request.
 
-## Speed (staging, December 2026, one request at a time)
+## Cost
 
-| Event | Seconds per event |
-|---|---:|
-| `cf32_le [4096]` (146 µs at 28 MS/s) | **0.80** |
-| `rf32_le [2, 32, 128]` spectrogram | ~0.86 |
-| `rf32_le [2, 1024]` spectrum | ~0.26 |
-| `rf32_le [2, 4096]` waveform | ~2.7 |
-| `cf32_le [8192]` | ~2.4 (3× the 4,096-sample cost) |
+Cost grows faster than the number of values: 8,192 complex samples cost about three times 4,096. So **halve the samples when the signal allows it**: crop the band to what the signal occupies (see the data-prep skill).
 
-Cost grows faster than the number of values, so **halve the samples when the signal allows it**: crop the band to what the signal occupies (see the data-prep skill).
-
-4,410 events took 59 minutes. Plan around that: `embed_all()` saves progress after every request, resumes where it stopped, and reuses a finished result without any call.
+Thousands of events take a while, and the time depends on load. `embed_all()` saves progress after every request, resumes where it stopped, and reuses a finished result without any call.
 
 ## The client
 
@@ -132,7 +124,7 @@ vectors = api.embed_all(client, events, cache="out/emb.npz")   # (n, 1024); resu
 ```
 
 - `embed(client, events)`: one request of 1 to 32 events.
-- `embed_all`: batches of 16, one request at a time. It saves `<cache>.partial.npz` after every request, so a stopped run resumes.
+- `embed_all`: batches of 8, one request at a time. It saves `<cache>.partial.npz` after every request, so a stopped run resumes.
   - It waits out a lost connection, retrying once a minute for up to an hour.
   - It stops at once on a refusal (4xx).
   - The cache holds a fingerprint of exactly what was sent. Changed events or readout are an error, not a silent reuse; `force=True` starts over.
@@ -193,7 +185,7 @@ Reading it:
   - `labels.fc_hz` is the receiver's *tuning*, not the channel the burst was found on. A device that hops channels would otherwise be named by its channel: on WIDEFT, channel alone named the capture 9% of the time and channel plus level 33%.
   - Shift the signal to the centre if you must, but keep that shift out of the event.
 - **The TIME `scale` must match the samples you send.** After resampling or cropping the band, it is `1 / new_rate`, not the recording's rate. A wrong scale is accepted and quietly misleads the model.
-- **More than 32 events, or over 2 MiB, is refused.** Over 16 events, or requests sent in parallel, can time out. Use `BATCH = 16`, one request at a time.
+- **More than 32 events, or over 2 MiB, is refused.** More than 8 events, or requests sent in parallel, can time out. Use `BATCH = 8`, one request at a time.
 - **An 8,192-value cap means short time spans.** Raw IQ at 40 MS/s is 0.2 ms; drone bursts are several ms apart, so most raw slices hold no drone. Choose the input form for the signal (data-prep skill): a spectrogram fit 9.8 ms into the same budget and beat the paper's 0.05 ms spectrum by 24 points.
 - **A cache must be keyed by what was sent.** A changed event, readout or model must not reuse old vectors (`embed_all` fingerprints the body). After an interrupted `force` run, resume *without* force.
 - **Scoring on a random split of events leaks.** Neighbouring events of one capture share its conditions. Split by capture and time, and cross-validate in blocks.
@@ -205,9 +197,9 @@ Reading it:
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r skills/atai-newton-omegarf-inference-api/references/requirements.txt
 
-cp skills/atai-newton-omegarf-inference-api/references/.env.example .env   # fill in a staging key
+cp skills/atai-newton-omegarf-inference-api/references/.env.example .env   # fill in your key
 cd skills/atai-newton-omegarf-inference-api/references
-python embed_bursts.py        # 360 events, ~5 min, cached in out/
+python embed_bursts.py        # 360 events, cached in out/
 python classify_bursts.py     # a few seconds, no API calls
 ```
 

@@ -74,8 +74,8 @@ OmegaRF reads at most 8,192 positions per event (a complex sample counts once). 
 | Form | Example | Time covered | When |
 |---|---|---|---|
 | complex IQ slice | `cf32_le [4096]` at 28 MS/s | **146 µs** | the distinguishing part is short and you know where it is: a switch-on transient, a preamble |
-| two receivers' waveform | `rf32_le [2, 4096]` at 40 MS/s | 0.1 ms | rarely: short and costly (2.7 s an event) |
-| spectrum | `rf32_le [2, 1024]` in dB | what its FFT reads | steady signals; cheap (0.26 s) |
+| two receivers' waveform | `rf32_le [2, 4096]` at 40 MS/s | 0.1 ms | rarely: short and costly (about 3× a 4,096-sample event) |
+| spectrum | `rf32_le [2, 1024]` in dB | what its FFT reads | steady signals; cheap |
 | **spectrogram** | `rf32_le [2, 32, 128]` in dB | **9.8 ms** | bursty or hopping signals whose timing matters: drones, frequency hoppers |
 
 Pick the form so that **every event contains the thing that tells the classes apart**:
@@ -150,11 +150,11 @@ The model never sees labels, but an event can still carry them:
   Users can then skip a multi-GB download and start at the event preflight.
 - **Two preflights, both read-only, exit 1 only on FAIL:**
   - `check_raw`: finite, clipping, duplicates, burst length against the window, band SNR (≥ 10 dB in the strongest 1 MHz band), and power inside the event before and after centring.
-  - `check_events` (or `python preflight.py prepared.npz --batch 16`):
+  - `check_events` (or `python preflight.py prepared.npz --batch 8`):
     - what the route refuses: 8,192 values, bytes against shape × dtype, NaN, axes, 32 events, 2 MiB;
     - what quietly misleads: a TIME scale that doesn't match the rate, missing `fc_hz` or `bw_hz`;
-    - batches over 16, which have timed out on staging;
-    - an estimate of the embedding time.
+    - batches over 8, which can exceed the time budget;
+    - how many requests the embedding will take.
 
 ## Common Pitfalls
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Embed the WIDEFT sample with OmegaRF: 180 radio bursts from 12 devices, one event each.
 
-    python embed_bursts.py            # --batch 16; --force to embed again
+    python embed_bursts.py            # --batch 8; --force to embed again
 
 Each event is one burst's switch-on, already prepared (see sample_data/README.md): 4,096
 complex samples at 28 MS/s (146 us), centred on the burst. It is sent as cf32_le with a TIME
 axis of 1/28 MHz and the capture's tuned centre frequency. Every event is checked against the
 route's rules before any call. The vectors are cached in out/wideft_sample_embeddings.npz; a
-stopped run resumes where it stopped. About 2.5 minutes at 0.8 s an event.
+stopped run resumes where it stopped.
 """
 from __future__ import annotations
 
