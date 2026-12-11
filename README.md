@@ -41,12 +41,14 @@ Managed end-to-end pipelines — upload an input, run a platform blueprint, poll
 | [atai-newton-omega-model](skills/atai-newton-omega-model/) | Get time-series embeddings from the Omega encoder (`OmegaEncoder::omega_embeddings_1_4`) over the Direct Query API (`/api/lens/query`) — one stateless call per channel, fanned out in parallel — for client-side KNN classification, anomaly scoring, and similarity search |
 | [atai-newton-fusion-model](skills/atai-newton-fusion-model/) | Call the Newton C 2.6 fusion model on `/api/lens/query` with text, image, or video in one stateless POST — the first C checkpoint to reason over video frames via the Direct Query API |
 
-**Inference API** — platform-hosted models by name on `/api/inference/*`. During the move from the Direct Query API, these sit next to the Direct Query skills above; each says when to use the other. Pick the model by the data, so look in the data folder first: numeric time-series (sensor CSVs) → `atai-newton-omega-inference-api`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-inference-api`; a folder with both → both skills. As of November 15, 2026, some inputs still need the Direct Query API: see the [current limitations](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query#current-limitations).
+**Inference API** — platform-hosted models by name on `/api/inference/*`. During the move from the Direct Query API, these sit next to the Direct Query skills above; each says when to use the other. Pick the model by the data, so look in the data folder first: numeric time-series (sensor CSVs) → `atai-newton-omega-inference-api`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-inference-api`; radio recordings (IQ, SigMF, spectrograms) → `atai-newton-omegarf-inference-api`, after `atai-newton-omegarf-data-prep`; a folder with both → both skills. As of November 15, 2026, some inputs still need the Direct Query API: see the [current limitations](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query#current-limitations).
 
 | Skill | Description |
 |-------|-------------|
 | [atai-newton-omega-inference-api](skills/atai-newton-omega-inference-api/) | Get time-series embeddings from Newton Omega 1.5 (`omega-embedding`) on the Inference API — a session per window length (16–1024), all channels in one query — for client-side KNN classification, anomaly scoring, and similarity search. Shares `atai-newton-omega-model-data-prep` and the bearing sample data with the Direct Query skill |
 | [atai-newton-fusion-inference-api](skills/atai-newton-fusion-inference-api/) | Call Newton C 2.6 (`newton-c-2.6`) or Newton Fusion 1.0 (`newton-fusion-1.0`) on the Inference API with text, an image or a short video — on `/query`, OpenAI Chat Completions or OpenAI Responses — with media inline (no uploads), 224 px / 16-frame input, the ~60 s query limit, and Fusion's reasoning. Shares the sample assets with `atai-newton-fusion-model` |
+| [atai-newton-omegarf-data-prep](skills/atai-newton-omegarf-data-prep/) | Turn raw RF recordings into OmegaRF events, locally — SigMF (and the real sample type when the extension lies), the event form that fits 8,192 values (IQ slice, spectrum, spectrogram), narrowband switch-on detection, centring a hopping burst on its channel and cropping the band, keeping channel and level from leaking the answer, dropping repeated captures, roles by capture and recording order, 16-bit storage, and two read-only preflights |
+| [atai-newton-omegarf-inference-api](skills/atai-newton-omegarf-inference-api/) | Embed RF events with OmegaRF 1.0 (`newton-omegarf:1.0-large`) on `POST /api/inference/signals/embeddings` — labelled axes, 8,192 values an event, 32 events and 2 MiB a request, readouts, a resumable cache — and fit a small classifier checked against a baseline and a level-only reference. Ships 360 WIDEFT bursts from 12 devices |
 
 ### Fine-tuning
 
@@ -103,6 +105,13 @@ On the Inference API, with `atai-newton-omega-inference-api` (each repo's MIGRAT
 | [Wind turbine monitor (Omega 1.5)](https://github.com/archetypeai/archetypeai-wind-turbine-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-omega-model-data-prep` | The Penmanshiel demo on Omega 1.5: one session at a 128-sample window, all channels per query, KNN against a library from other turbines. Catches the frequency-converter fault with no alert on the healthy peer. |
 | [SWaT water treatment (Omega 1.5)](https://github.com/archetypeai/archetypeai-swat-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-fusion-inference-api` | Six-stage plant: one Omega 1.5 query per stage instead of one per sensor (6 instead of 40 per window), plus C 2.6 operator suggestions from the server. No false alarms on held-out normal data. |
 | [Drilling state monitor (Omega 1.5)](https://github.com/archetypeai/archetypeai-drilling-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-omega-model-data-prep` | Volve well logs: one Omega 1.5 query per 9-channel window, 0.3 s instead of 1–3 s. Accuracy on 8 held-out wells rises from 89% to 95%. |
+
+RF, with `atai-newton-omegarf-inference-api` + `atai-newton-omegarf-data-prep` (staged quickstarts: data preflight, prepare, event preflight, embed, select on the library, test once):
+
+| Demo | Skills | What it demonstrates |
+|------|--------|----------------------|
+| [Device fingerprinting (OmegaRF)](https://github.com/archetypeai/archetypeai-device-fingerprint-demo-inference-api) | `atai-newton-omegarf-inference-api` + `atai-newton-omegarf-data-prep` | WIDEFT, 147 Bluetooth and WiFi devices: which device sent this burst, from its switch-on. 79.8% on held-out bursts against 64.5% for the same numbers without OmegaRF (chance 0.7%). |
+| [Drone detection (OmegaRF)](https://github.com/archetypeai/archetypeai-drone-demo-inference-api) | `atai-newton-omegarf-inference-api` + `atai-newton-omegarf-data-prep` | DroneRF: is a drone there, which one, doing what, from 9.8 ms spectrograms; one set of embeddings for all three questions. 100% / 78.7% / 53.2% against 100% / 74.1% / 43.5% without OmegaRF. |
 
 ## Agent examples
 
@@ -168,6 +177,8 @@ cp -r skills/* your-project/.claude/skills/
 # Models — Inference API
 /atai-newton-omega-inference-api                    # Omega 1.5 time-series embeddings + client-side KNN via sessions
 /atai-newton-fusion-inference-api                   # C 2.6 / Fusion 1.0 text, image, video on /query, Chat Completions, Responses
+/atai-newton-omegarf-data-prep                      # RF recordings -> OmegaRF events: find the burst, centre it, split, preflight
+/atai-newton-omegarf-inference-api                  # OmegaRF 1.0 RF embeddings + a small classifier, against a baseline
 
 # Fine-tuning
 /atai-newton-c-fine-tuning                          # Fine-tune Newton C on labelled video; base vs fine-tuned, scored
@@ -193,7 +204,7 @@ Video (.mp4):  Upload file → POST /api/lens/query + max_frames ─────
 Video frames:  POST /api/lens/query (frames + query_metadata) ──────► response
 ```
 
-**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline (`atai-newton-fusion-inference-api`):
+**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline (`atai-newton-fusion-inference-api`); OmegaRF, one stateless POST per batch of RF events (`atai-newton-omegarf-inference-api`):
 
 ```
 Omega 1.5: POST /api/inference/sessions (window_size) ──► POST .../sessions/{id}/query per window ──► embeddings ──► local KNN
@@ -201,6 +212,8 @@ Omega 1.5: POST /api/inference/sessions (window_size) ──► POST .../session
 
 Text / video:  POST /api/inference/query (file_ids: ["base64:<mp4>"]) ──────────────► response
 Image / video: POST /api/inference/chat/completions or /responses (data URIs) ──────► response
+
+OmegaRF 1.0:   POST /api/inference/signals/embeddings (1-32 events, labelled axes) ─► one 1,024-d vector per event ──► small classifier
 ```
 
 **Integrations** use the Inference API for the Newton side and call the partner model on its own API — for Nemotron, NVIDIA's hosted `https://integrate.api.nvidia.com/v1/chat/completions`, with its own `NVIDIA_API_KEY`:
