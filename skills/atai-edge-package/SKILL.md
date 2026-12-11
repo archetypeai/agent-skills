@@ -112,7 +112,7 @@ bash examples/omega-encoder-agent/build.sh --env prod \
   --source-key omega-embeddings --key omega-encoder-agent-http-minimal  cpu gpu
 ```
 
-One command registers the **edge-ready copy** once (in a project "Edge Package - <agent>", found
+One command registers the **edge-ready copy** once (in a project `Edge Package - <agent>`, found
 or created) and builds one image per flavor: `cpu` (Mac, Pi) and `gpu` (Spark and Thor: one image;
 `spark` and `thor` still work, as `gpu`). It records the ids in
 `packages.prod.<key>.env` and each image's private key in
@@ -333,5 +333,5 @@ docker rm -f my-agent; docker rmi agent-delivery:pkg_…          # device
 curl -s -X DELETE "${ATAI_API_ENDPOINT%/api}/api/agents/packages/pkg_…" -H "Authorization: Bearer $ATAI_API_KEY"
 ```
 
-The edge copies stay in the "Edge Package - <agent>" projects until deleted. Keep the private
+The edge copies stay in the `Edge Package - <agent>` projects until deleted. Keep the private
 keys as long as any image built to them is in use.
