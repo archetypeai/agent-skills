@@ -262,8 +262,12 @@ used and GPU allocations can't take it back:
   free. Newer blueprints expose `gpu_memory_utilization` for them too; use the same values.
 - **Fusion `transcribe_audio`:** with `true` (the default) the image calls the platform's
   speech-to-text service, which a device doesn't have: build with `--set transcribe_audio=false`.
-- Kernels compile on every container start (~3–4 min on a Thor): budget for it in health checks
-  (`install.sh` waits up to 900 s on GPU devices).
+- **Keep the compiled GPU kernels.** Without a cache, every new GPU container compiles its kernels
+  before it's ready (~5 min on a Thor; the log warns `Unable to open Turso cache`). Mount one and
+  run as the folder's owner: `--user "$(id -u):$(id -g)" -e HOME=/cache -v ~/.cubecl-cache:/cache`
+  (create the folder first). The first start fills it (~450 MB); later starts were ready in ~20 s
+  instead of 282 s (AD `gpu` image, Thor). The example repo's sensor scripts do this by default
+  (`KERNEL_CACHE=0` turns it off).
 - **While a Newton-Fusion model loads, port 9091 doesn't answer at all** (no 503): Docker's port
   proxy holds the connection, so a bare `curl …/readyz` hangs for the whole load. Use `--max-time 5`.
 - TVA's image carries `whisper-base` and transcribes on the device; only Fusion's `transcribe_audio`
