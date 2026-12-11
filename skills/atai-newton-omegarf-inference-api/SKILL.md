@@ -33,7 +33,7 @@ This takes **one stateless call**: no session, project, upload or blueprint.
 - The data is real-valued sensor channels (vibration, current, temperature): use [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
 - The recordings aren't yet cut into events: do that first with [`atai-newton-omegarf-data-prep`](../atai-newton-omegarf-data-prep/SKILL.md). It covers finding the signal in time and frequency, the input form, duplicates, splits and preflights.
 
-**Availability (December 2026):** OmegaRF is served on **production** (`https://platform.u1.archetypeai.app/api`). Free-trial keys (`try.archetypeai.app`) are refused. A model not offered in an environment answers `404`.
+**Availability (December 2026):** OmegaRF is served on **production** (`https://platform.u1.archetypeai.app/api`) and on the **free trial** (`https://try.archetypeai.app/api`; verified 2026-12-11). Only `newton-omegarf:1.0-large` is served: the other OmegaRF variants in the model catalog (`newton-omegarf:1.0`, `1.0-nano-all`, …) answer `404` "not available", as does any model not offered in an environment.
 
 ## The call
 
