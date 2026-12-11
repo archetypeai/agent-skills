@@ -63,20 +63,23 @@ is below for when you need it.
 
 ## Agents and devices (measured, 2026-12-09/10)
 
-| agent | source blueprint | image | Mac / Pi 5 (CPU) | DGX Spark | Jetson Thor |
+| agent | source blueprint | image | Mac / Pi 5 / x86-64 (CPU) | DGX Spark | Jetson Thor |
 |---|---|---|---|---|---|
 | **Omega Encoder** | `omega-embeddings` (canonical) | 0.8 GB CPU, 2.7 GB GPU | ✅ | ✅ | ✅ |
 | **Anomaly Discovery** | your fitted app blueprint (`blp_…`) | 0.8 GB CPU, 2.7 GB GPU | ✅ | ✅ | ✅ |
-| **Newton Fusion** | `newton-fusion-1-0` | 39.3 GB, GPU only | — | ⚠️ fails at start-up | ✅ with the build settings below |
-| **Task Verification** | `tva` | 39.3 GB, GPU only | — | ⚠️ fails at start-up | ✅ |
-| **Manual Generation** | `mga` | 39.3 GB, GPU only | — | ⚠️ fails at start-up | ✅ |
+| **Newton Fusion** | `newton-fusion-1-0` | 39.2 GB, GPU only | — | ✅ at `gpu_memory_utilization` 0.75 (run time) | ✅ with the build settings below (0.7) |
+| **Task Verification** | `tva` | 39.5 GB, GPU only | — | ⚠️ fails at start-up | ✅ |
+| **Manual Generation** | `mga` | 39.5 GB, GPU only | — | ⚠️ fails at start-up | ✅ |
 
 - Omega embeddings from the device match the platform's to **cosine 1.000000**; Anomaly
   Discovery scores are **identical** on every device.
-- The three Newton-Fusion images built in December 2026 fail on a DGX Spark at start-up
-  (`engine startup capture failed: decode bucket … captured graphs hold … past the … reserved for
-  them`), whatever memory is free. A platform fix is in progress; an image built before it can't
-  be repaired by a setting: rebuild.
+- On a DGX Spark, TVA and MGA images fail at start-up (`engine startup capture failed: decode
+  bucket … captured graphs hold … past the … reserved for them`). The capture reserve depends on
+  `gpu_memory_utilization`: Fusion at 0.85 failed the same way, at 0.7 and 0.75 it loads. TVA and
+  MGA fix it at 0.9 in today's canonical blueprints; once they expose the value, build them with
+  a lower one.
+- The `amd64` CPU image (Omega, Anomaly Discovery) was checked on an x86-64 cloud instance
+  (2026-12-10): every route, embeddings and scores identical to the Mac's.
 - Newton-Fusion is in the CUDA runtimes only, and its ~37 GB of weights fit neither a Mac's
   Docker VM nor a Pi.
 
@@ -142,7 +145,7 @@ to fill per session. A delivery image has no runner, so the build's `agent_runti
 
 ```bash
 bash examples/omega-encoder-agent/install.sh --env prod --key <name> --data <file or folder> \
-  mac | pi user@pi | spark user@spark | thor user@thor   [--device-download] [--background] [--port-base N] [--as NAME]
+  mac | pi user@pi | spark user@spark | thor user@thor   [--device-download] [--background] [--port-base N] [--as NAME] [--flavor cpu]
 ```
 
 Download, sha256 check against the build's own, `docker load`, and the key, data, clients and
@@ -209,12 +212,14 @@ An image runs only on its `arch`, with its `flavor`'s runtime:
   `wolfi-cuda`, and the response says `wolfi-cuda`. Packages built earlier keep reporting the name
   they were built with. Only the `docker run` flags still differ by device.
   Checked on a Jetson Thor on 2026-12-10 with `wolfi-cuda` images: the Omega Encoder passed every
-  route with embeddings identical to the `wolfi-cuda110` image's (cosine 1.000000); Fusion, TVA and
-  MGA gave the same answers, verdicts and manual, with the same load and request times.
+  route with embeddings identical to the `wolfi-cuda110` image's (cosine 1.000000); Anomaly
+  Discovery gave the same scores; Fusion, TVA and MGA the same kind of answers, the same verdicts
+  and manual, with the same load times. The same images passed Omega and Anomaly Discovery on a
+  Spark.
 - A `wolfi-cuda*` image without a GPU exits at once (`libcuda.so.1` missing) and the supervisor
   restarts it, so `docker ps` still says "running". Check `docker logs`.
-- `amd64` on an Apple Silicon Mac runs only under emulation (slow); the CPU image was checked
-  that way, not on an x86 device.
+- `amd64` on an Apple Silicon Mac runs only under emulation (slow); test on an x86 machine. The
+  CPU image passed on an x86-64 instance; the `amd64` GPU image is untested.
 
 ## Settings
 
@@ -243,9 +248,18 @@ used and GPU allocations can't take it back:
   comes back only after a flush. On a shared device, agree a window with its owner first, and
   restore what you stopped.
 - **Fusion:** the canonical blueprint leaves `gpu_memory_utilization` unset, so the engine uses
-  0.92, which doesn't fit beside the OS. 0.7 works on a Thor; 0.45 leaves no KV pool (the load
-  footprint is counted as ~78 GB, because reading the weights fills page cache). TVA and MGA
-  default to 0.9 and ran at that on a Thor with memory free.
+  0.92, which doesn't fit beside the OS. Build with 0.7 and set it per container
+  (`values: {gpu_memory_utilization: …}`, no rebuild):
+
+  | device | 0.7 | 0.75 |
+  |---|---|---|
+  | Jetson Thor | ✅ serves 128 requests at once | ✅ 128; holds 6.6 GB more for nothing |
+  | DGX Spark | loads, but `max_num_seqs lowered` to **1** | ✅ serves **104** |
+
+  So 0.7 on a Thor, 0.75 on a Spark. 0.45 leaves no KV pool (the load footprint is counted as
+  ~78 GB, because reading the weights fills page cache); 0.85 and 0.92 fail on a Spark.
+- **TVA and MGA** fix 0.9 in today's canonical blueprints; they ran at that on a Thor with memory
+  free. Newer blueprints expose `gpu_memory_utilization` for them too; use the same values.
 - **Fusion `transcribe_audio`:** with `true` (the default) the image calls the platform's
   speech-to-text service, which a device doesn't have: build with `--set transcribe_audio=false`.
 - Kernels compile on every container start (~3–4 min on a Thor): budget for it in health checks
@@ -293,6 +307,7 @@ Under `{root}/api` with `Authorization: Bearer <ATAI_API_KEY>`
 | `could not unwrap the content key` at start | the image was sealed to another key | the `asset-key.txt` from that build's folder |
 | `libcuda.so.1` in logs, endless restarts | GPU image, no NVIDIA runtime | the GPU flags above |
 | `KV budget` / `leave no KV pool` at start | not enough free memory | free and flush memory; `gpu_memory_utilization` (above) |
+| `max_num_seqs lowered … served=1` (Fusion on a Spark) | 0.7 leaves the KV pool at its floor | `gpu_memory_utilization` 0.75 for that container |
 
 ## Pitfalls
 
