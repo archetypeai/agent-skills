@@ -240,7 +240,7 @@ they relate.** In practice:
 - **When the Label-Free Anomaly Discovery Agent is the detector, its sensor attribution is a
   candidate: check it against a measure before sending it.** A copy of `od` with
   `attribution: true` adds a `sensor_score_<channel>` column per channel, adding up to
-  `anomaly_score − 1` (on Dev only as of 2026-12-07). Per window: divide each by
+  `anomaly_score − 1` (on production as of 2026-12-14). Per window: divide each by
   `anomaly_score − 1` (its share), keep the largest positive shares until they cover 60% of the
   score above 1, at most 3. The scores say what made the window unlike **the windows `od`
   compares it with** (its LOF neighbours), not unlike usual; the state's `definition` still gives
@@ -316,9 +316,10 @@ Production, 2026-12-01:
 - **Latency follows the tool loop:** 2.5–4 s and ~5k prompt tokens for a 24-row, 20-channel
   window with its definition spelled out; 3–10 s and 10k–25k tokens for 360 rows × 7 channels.
 - **Answers are deterministic on one platform:** reruns, a new deployment, a new project: the
-  same text and token counts. Across platforms they can differ: Dev (2026-12-07) and production
-  (2026-12-01) gave different answers to 3 of 5 byte-identical requests (the CTU quickstart's
-  context ladder, steps 1–3).
+  same text and token counts. Across deployments they can differ: two deployments gave different
+  answers to 3 of 5 byte-identical requests (the CTU quickstart's context ladder, steps 1–3), and
+  one of them counted 27,645 prompt tokens where the other counted 16,590. Production gave the
+  same answers on 2026-12-01 and 2026-12-14.
 - **`max_new_tokens` cuts the answer mid-word**, with no flag in the reply: at 64 the
   sample's answer stops at "standard deviation of 0.2". Leave the default.
 - **A busy (429) or not-ready (503) answer is retried** by the client's `sessions.interpret`
