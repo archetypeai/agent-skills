@@ -38,7 +38,7 @@ During the move from the Direct Query API to the Inference API, there are two Om
 
 The two versions' embeddings aren't comparable, so pick one per project. When this skill doesn't fit — current limitations as of November 15, 2026, on production — see [Migrating Omega from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-omega-from-direct-query#current-limitations): no Omega 1.4, one window length per session, 16 open sessions per model, and sessions that can end at any time.
 
-**Accounts:** the free trial (`try.archetypeai.app`) doesn't serve `omega-embedding`; this skill needs a production account. On a free trial, use the Omega Encoder agent instead ([`atai-omega-encoder-agent`](../atai-omega-encoder-agent/SKILL.md)).
+**Accounts:** the free trial (`try.archetypeai.app/api`) and production both serve `omega-embedding`, sessions and the session-less `/inference/query` alike (verified on the free trial, 2026-12-11). The free trial is performance-limited, so the latencies below are production figures.
 
 ## When to Apply
 

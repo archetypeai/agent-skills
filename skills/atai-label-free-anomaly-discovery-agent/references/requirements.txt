@@ -1,4 +1,4 @@
 # The API calls go through the official Archetype AI python client; review.py and grade.py need numpy and pandas
-archetypeai>=26.12.03.0
+archetypeai>=26.12.7.0
 numpy>=1.26
 pandas>=2.1

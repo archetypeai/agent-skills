@@ -4,13 +4,14 @@ Reference **outputs**, not inputs: MGA runs over the tire video below (and two o
 silent mouse-assembly clip), plus the reference step annotations and step keywords to
 score them against.
 
-`mga-output-current-16384.json` is what the skill's defaults produce today. The others
+`mga-output-2026-12-08-16384.json` is what the skill's defaults produce today; `mga-output-current-16384.json` is what they produced until `mga` was republished. The others
 are kept because the offline scorer and the tests need more than one point of
 comparison — not as configurations to reproduce.
 
 | File | What it is |
 |---|---|
-| `mga-output-current-16384.json` | **What the skill's defaults produce today** — production, `blp_7vc935…`, 2026-10-27, `max_frames: 64`, `max_new_tokens: 16384`, the current prompt. 16 steps, 14–138 s; 11/11 reference steps covered, 7/11 at IoU ≥ 0.5 by time and 6/11 by text. Identical on three runs. |
+| `mga-output-2026-12-08-16384.json` | **What the skill's defaults produce today** — production, `blp_514c4s…`, 2026-12-08, `max_frames: 64`, `max_new_tokens: 16384`, the current prompt. 15 steps, 14–139 s; 11/11 reference steps covered, 4/11 at IoU ≥ 0.5 by time and 3/11 by text. The same on the client and the stdlib runner. |
+| `mga-output-current-16384.json` | **What the skill's defaults produced before `mga` was republished** — production, `blp_7vc935…`, 2026-10-27, `max_frames: 64`, `max_new_tokens: 16384`, the current prompt. 16 steps, 14–138 s; 11/11 reference steps covered, 7/11 at IoU ≥ 0.5 by time and 6/11 by text. Identical on three runs. |
 | `mga-output-prod-old-prompt-SHIFTED.json` | Same day and values, the **previous** default prompt. 20 steps, and every text sits ~5 s early — 7/11 at IoU ≥ 0.5 by time, **0/11 by text**. The fixture for `--keywords`. |
 | `mga-output-mouse-current-prompt.json` | Silent 80 s mouse-assembly clip, production, current prompt: 17 distinct steps, every one exactly 5 s. |
 | `mga-output-mouse-old-prompt-LOOP.json` | The same clip, previous prompt: 16 steps, **2 distinct texts** — "Take the battery out of the mouse." 15 times. Why the prompt was replaced. |

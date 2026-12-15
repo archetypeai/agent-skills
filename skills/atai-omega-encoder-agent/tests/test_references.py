@@ -1,14 +1,17 @@
-"""Offline tests for the Omega Encoder agent reference scripts: no API key, no network.
+"""Offline tests for the Omega Encoder agent reference scripts: no API key, no network (the
+client is faked).
 
     pytest skills/atai-omega-encoder-agent/tests/ -v
 """
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from archetypeai import ApiError
 
 REF = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "references")
 sys.path.insert(0, REF)
@@ -94,53 +97,152 @@ def test_map_windows_back_to_files_by_start():
         E.map_windows(rows[:-1], files, 256, 0.01, CH, 4)
 
 
-def test_a_create_post_is_not_retried_and_a_get_is(monkeypatch):
-    monkeypatch.setenv("ATAI_API_KEY", "sk-1")
-    calls = []
-
-    def boom(req, timeout):
-        calls.append(req.get_method())
-        raise TimeoutError("lost")
-    monkeypatch.setattr(A.urllib.request, "urlopen", boom)
-    monkeypatch.setattr(A.time, "sleep", lambda s: None)
-    with pytest.raises(SystemExit):
-        A.request("POST", "https://x.test/api/agents/deployments", body={"kind": "serving"})
-    assert calls == ["POST"]
-    with pytest.raises(SystemExit):
-        A.request("GET", "https://x.test/api/agents/sessions/ses_1", retries=2)
-    assert calls == ["POST", "GET", "GET", "GET"]
+@pytest.fixture
+def fresh_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(A, "_LOADED", False)
+    monkeypatch.setattr(A, "_CLIENT", None)
+    for k in ("ATAI_API_KEY", "ATAI_API_ENDPOINT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
 
 
-def test_platform_calls_carry_auth_and_client(monkeypatch, tmp_path):
+def test_the_shell_wins_over_dotenv_which_is_found_upwards(fresh_env, monkeypatch):
+    (fresh_env / ".env").write_text('ATAI_API_KEY="sk-from-dotenv"\nATAI_API_ENDPOINT=https://x.example\n')
+    sub = fresh_env / "a" / "b"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    monkeypatch.setenv("ATAI_API_KEY", "sk-from-shell")
+    assert A.api_base() == "https://x.example/api"
+    assert os.environ["ATAI_API_KEY"] == "sk-from-shell"
+
+
+def test_client_is_tagged_and_takes_the_key_from_dotenv(fresh_env, monkeypatch):
     """Every platform call names agent_skills as its X-Atai-Client, so the platform
     attributes skill traffic to the skills rather than to an unknown client."""
-    import io
+    (fresh_env / ".env").write_text("ATAI_API_KEY=from-file\nATAI_API_ENDPOINT=https://file.example/v0.5\n")
+    made = {}
+
+    class FakeClient:
+        def __init__(self, key, api_endpoint, client):
+            made.update(key=key, endpoint=api_endpoint, client=client)
+            self.agents = SimpleNamespace(sessions=SimpleNamespace(list=lambda limit: {"data": []}))
+    monkeypatch.setattr(A, "ArchetypeAI", FakeClient)
+    A.client()
+    assert made == {"key": "from-file", "endpoint": "https://file.example/api", "client": "agent_skills"}
+
+
+def test_a_refused_key_says_so(fresh_env, monkeypatch):
     monkeypatch.setenv("ATAI_API_KEY", "sk-1")
-    monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.test")
-    sent = []
+    monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example")
 
-    def urlopen(req, timeout):
-        sent.append(req)
-        return io.BytesIO(b'{"file_id": "f"}')
-    monkeypatch.setattr(A.urllib.request, "urlopen", urlopen)
-    csv = tmp_path / "a.csv"
-    csv.write_text("t,x\n0,1\n")
-    A.request("GET", "https://x.test/api/agents/sessions/ses_1")
-    A.upload_file(str(csv))
-    assert len(sent) == 2
-    for req in sent:
-        assert req.get_header("Authorization") == "Bearer sk-1"
-        assert req.get_header("X-atai-client") == "agent_skills"
+    def refuse(limit):
+        raise ApiError({"errors": [{"code": "unauthorized"}]})
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            self.agents = SimpleNamespace(sessions=SimpleNamespace(list=refuse))
+    monkeypatch.setattr(A, "ArchetypeAI", FakeClient)
+    with pytest.raises(SystemExit, match="not accepted"):
+        A.client()
 
 
-def test_the_shell_wins_over_dotenv(monkeypatch, tmp_path):
-    (tmp_path / ".env").write_text('ATAI_API_KEY="sk-from-dotenv"\nATAI_API_ENDPOINT=https://x.example\n')
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ATAI_API_KEY", "sk-from-shell")
-    monkeypatch.delenv("ATAI_API_ENDPOINT", raising=False)
-    A.load_dotenv()
-    assert os.environ["ATAI_API_KEY"] == "sk-from-shell"
-    assert os.environ["ATAI_API_ENDPOINT"] == "https://x.example"
+def test_a_missing_object_counts_as_gone():
+    def get(oid):
+        raise ApiError({"errors": [{"code": "not_found" if oid == "gone" else "conflict"}]})
+    assert A.status_of(lambda oid: {"status": "ready"}, "x") == "ready"
+    assert A.status_of(get, "gone") is None
+    A.gone(get, "gone")
+    with pytest.raises(ApiError):
+        A.gone(get, "in_use")
+    assert not A.not_found(ApiError("plain text"))
+
+
+def test_only_no_answer_or_a_5xx_is_worth_trying_again():
+    import requests
+    from archetypeai import _errors
+    assert A.transient(requests.ConnectionError("reset"))
+    assert A.transient(ValueError("Request failed after 3 attempts"))        # a client before 26.12.7.0
+    if hasattr(_errors, "ApiConnectionError"):
+        assert A.transient(_errors.ApiConnectionError("timed out"))
+        assert A.transient(ApiError({"errors": []}, status_code=502))
+        assert not A.transient(ApiError({"errors": [{"code": "not_found"}]}, status_code=404))
+    assert not A.transient(ApiError({"errors": [{"code": "conflict"}]}))
+
+
+def test_results_follow_the_cursor(monkeypatch):
+    pages = {None: {"data": [{"ref": "a"}], "has_more": True, "next_cursor": "c1"},
+             "c1": {"data": [{"ref": "b"}], "has_more": False}}
+    seen = []
+
+    def get_results(sid, limit, after):
+        seen.append((sid, limit, after))
+        return pages[after]
+    monkeypatch.setattr(A, "agents", lambda: SimpleNamespace(sessions=SimpleNamespace(get_results=get_results)))
+    assert [r["ref"] for r in A.results("ses_1")] == ["a", "b"]
+    assert seen == [("ses_1", 1000, None), ("ses_1", 1000, "c1")]
+
+
+class FakeSessions:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, deployment_id, source=None):
+        self.calls.append(("create", deployment_id, source))
+        return {"id": "ses_b"}
+
+    def post_json(self, url, body):
+        self.calls.append(("post_json", url, body))
+        return {"id": "ses_s"}
+
+
+def test_batch_session_names_its_files_and_serving_session_carries_values(fresh_env, monkeypatch):
+    monkeypatch.setenv("ATAI_API_KEY", "sk-1")
+    monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example")
+    sessions = FakeSessions()
+    monkeypatch.setattr(A, "agents", lambda: SimpleNamespace(sessions=sessions))
+    A.open_session("dpl_b", ["a.csv"])
+    A.open_session("dpl_s", values={"window_size": 256, "step_size": 256})
+    assert sessions.calls == [
+        ("create", "dpl_b", [{"type": "file", "id": "a.csv", "format": "csv"}]),
+        ("post_json", "https://x.example/api/agents/sessions",
+         {"deployment_id": "dpl_s", "values": {"window_size": 256, "step_size": 256}})]
+
+
+def test_wait_polls_through_a_dropped_connection(monkeypatch):
+    import requests
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    answers = iter([requests.ConnectionError("reset"), ValueError("502 x3"), {"id": "d", "status": "deploying"},
+                    {"id": "d", "status": "ready"}])
+
+    def get(oid):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    assert A.wait(get, "d", "deploying")["status"] == "ready"
+
+    def refused(oid):
+        raise ApiError({"errors": [{"code": "forbidden"}]})
+    with pytest.raises(ApiError):                          # a refusal is not polled through
+        A.wait(refused, "d", "deploying")
+    with pytest.raises(SystemExit, match="not running"):
+        A._must({"id": "ses_1", "status": "failed", "error": "boom"}, "running")
+
+
+def test_a_result_ref_is_joined_to_the_root(fresh_env, monkeypatch):
+    monkeypatch.setenv("ATAI_API_KEY", "sk-1")
+    monkeypatch.setenv("ATAI_API_ENDPOINT", "https://x.example/api")
+    asked = []
+
+    def requests_download(url):
+        asked.append(url)
+        return SimpleNamespace(status_code=200 if "ok" in url else 500, content=b"{}")
+    monkeypatch.setattr(A, "client", lambda: SimpleNamespace(files=SimpleNamespace(
+        local=SimpleNamespace(requests_download=requests_download))))
+    assert A.download("/api/files/ok/content") == b"{}"
+    assert A.download("/files/no/content") is None
+    assert asked == ["https://x.example/api/files/ok/content", "https://x.example/api/files/no/content"]
 
 
 def test_windows_arg(tmp_path):
@@ -164,6 +266,6 @@ def test_query_body_and_answer_parsing():
 
 
 @pytest.mark.parametrize("endpoint", ["https://x.example/api", "https://x.example/", "https://x.example/v0.5"])
-def test_api_base_normalises(monkeypatch, endpoint):
+def test_api_base_normalises(fresh_env, monkeypatch, endpoint):
     monkeypatch.setenv("ATAI_API_ENDPOINT", endpoint)
     assert A.api_base() == "https://x.example/api"

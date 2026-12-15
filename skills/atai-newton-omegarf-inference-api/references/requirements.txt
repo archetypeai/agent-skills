@@ -1,0 +1,4 @@
+archetypeai>=26.12.7.0
+python-dotenv
+numpy
+scikit-learn

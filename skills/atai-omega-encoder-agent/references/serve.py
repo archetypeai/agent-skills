@@ -73,7 +73,6 @@ def main() -> None:
     cfg = D.frozen(p)
     window = cfg["window"]
     A.load_dotenv()
-    log(f"endpoint {A.api_base()}")
     files = sorted((f for f in m["files"] if f["role"] == a.role), key=lambda f: f["start"])[:a.limit]
     detector = D.frozen_detector(p, cfg)
     log(f"frozen settings: {D.describe(cfg)}, threshold {cfg['threshold']:.4f}")
@@ -91,21 +90,18 @@ def main() -> None:
     dpl = sid = None
     rows, embs = [], []
     try:
-        dpl = A.request("POST", A.deployments_url(), body={
-            "package_id": ws["package"], "kind": "serving", "sessions": {"max": 2}})["id"]
+        dpl = A.deploy(ws["package"], "serving")["id"]
         st.d["serving"] = {"deployment": dpl}; st.save()
         A.deployment_ready(dpl)
         log(f"serving deployment {dpl} of {ws['package']} ready")
-        sid = A.request("POST", A.sessions_url(), body={
-            "deployment_id": dpl, "values": {"window_size": window, "step_size": window}})["id"]
+        sid = A.open_session(dpl, values={"window_size": window, "step_size": window})["id"]
         st.d["serving"]["session"] = sid; st.save()
         A.wait_running(sid)
         log(f"serving session {sid} with values window_size={window}, step_size={window}: running")
         for i, f in enumerate(files, 1):
             df = pd.read_csv(os.path.join(a.roles, f["path"]))
             t = time.time()
-            answer = A.request("POST", f"{A.sessions_url(sid)}/query", body=query_body(df, m["channels"]),
-                               idempotent=True)   # a repeated query only asks again
+            answer = A.query(sid, query_body(df, m["channels"]))
             latency = time.time() - t
             emb = windows_of(answer, len(m["channels"]))
             if len(emb) != m["rows"] // window:
@@ -124,7 +120,7 @@ def main() -> None:
             if ident:
                 try:
                     fn(ident)
-                except BaseException as e:   # atai_api exits on an HTTP error
+                except BaseException as e:   # a refusal, the network, or a second Ctrl-C
                     ended = False
                     log(f"could not end the serving {label} {ident}: {str(e)[:200]} (run cleanup.py)")
         if ended:                             # otherwise the ids stay for the next run and cleanup.py
@@ -170,4 +166,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except A.ApiError as e:
+        sys.exit(f"the platform refused: {e}")

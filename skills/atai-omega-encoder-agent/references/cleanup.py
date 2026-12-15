@@ -28,17 +28,16 @@ def main() -> None:
     ap.add_argument("--yes", action="store_true", help="actually delete")
     a = ap.parse_args()
     A.load_dotenv()
-    projects = [p["id"] for p in A.list_all(f"{A.api_base()}/projects") if p["name"] == a.project]
+    ag = A.agents()
+    projects = [p["id"] for p in A.list_all(A.client().projects.list) if p["name"] == a.project]
     if not projects:
         print("nothing left")
         return
     for prj in projects:
-        packages = A.list_all(f"{A.packages_url()}?project_id={prj}")
-        deployments = A.list_all(f"{A.deployments_url()}?project_id={prj}")
-        sessions = [s for d in deployments
-                    for s in A.list_all(f"{A.sessions_url()}?deployment_id={d['id']}")]
-        blueprints = [b for b in A.list_all(f"{A.agents_base()}/blueprints?project_id={prj}")
-                      if b.get("project_id") == prj]
+        packages = A.list_all(ag.packages.list, project_id=prj)
+        deployments = A.list_all(ag.deployments.list, project_id=prj)
+        sessions = [s for d in deployments for s in A.list_all(ag.sessions.list, deployment_id=d["id"])]
+        blueprints = [b for b in A.list_all(ag.blueprints.list, project_id=prj) if b.get("project_id") == prj]
         print(f"project {prj}: {len(sessions)} sessions, {len(deployments)} deployments, "
               f"{len(packages)} packages, {len(blueprints)} blueprints")
         for d in deployments:
@@ -51,7 +50,7 @@ def main() -> None:
         def attempt(label, fn):
             try:
                 fn()
-            except SystemExit as e:              # atai_api exits on an HTTP error
+            except (SystemExit, *A.ERRORS) as e:
                 failed.append(f"{label}: {str(e)[:200]}")
 
         for s in sessions:
@@ -59,11 +58,10 @@ def main() -> None:
         for d in deployments:
             attempt(f"deployment {d['id']}", lambda d=d: A.end_deployment(d["id"]))
         for p in packages:
-            attempt(f"package {p['id']}", lambda p=p: A.request("DELETE", A.packages_url(p["id"]), raw=True))
+            attempt(f"package {p['id']}", lambda p=p: A.gone(ag.packages.delete, p["id"]))
         for b in blueprints:
-            attempt(f"blueprint {b['blueprint_key']}",
-                    lambda b=b: A.request("DELETE", f"{A.agents_base()}/blueprints/{b['id']}", raw=True))
-        attempt(f"project {prj}", lambda: A.request("DELETE", f"{A.api_base()}/projects/{prj}", raw=True))
+            attempt(f"blueprint {b['blueprint_key']}", lambda b=b: A.gone(ag.blueprints.delete, b["id"]))
+        attempt(f"project {prj}", lambda: A.gone(A.client().projects.delete, prj))
         if failed:
             print(f"project {prj}: {len(failed)} objects could not be deleted:")
             for f in failed:
@@ -79,4 +77,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except A.ApiError as e:
+        sys.exit(f"the platform refused: {e}")

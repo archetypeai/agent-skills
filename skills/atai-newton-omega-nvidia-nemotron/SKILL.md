@@ -52,7 +52,7 @@ POST {API_BASE}/inference/sessions/{id}/cancel    when done
 
 `OmegaSession` in [`_common.py`](references/_common.py) wraps this: it opens the session, reopens it on HTTP 409 `session_not_running`, and cancels it on exit. Everything else about the call — window length, the shared scaler, the 2 MiB request cap, session limits — is in [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
 
-- **Accounts:** the free trial (`try.archetypeai.app`) doesn't serve `omega-embedding`; you need a production account.
+- **Accounts:** the free trial (`try.archetypeai.app/api`) and production both serve `omega-embedding` (verified on the free trial, 2026-12-11). Nemotron needs its own NVIDIA key either way.
 - **Coming from an Omega 1.4 pipeline?** Rebuild the n-shot library with Omega 1.5 — the two versions' embeddings aren't comparable. The Nemotron side carries over unchanged, since Nemotron never sees embeddings.
 
 ## The split: what Nemotron sees
