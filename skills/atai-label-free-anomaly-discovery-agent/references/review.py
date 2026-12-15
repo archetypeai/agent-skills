@@ -65,6 +65,13 @@ def attribution_shares(o: pd.DataFrame, idx: list[int], chans: list[str]) -> pd.
     return (a / a.sum()).sort_values(ascending=False)
 
 
+def top_agrees(share: pd.Series, channel: str, tol: float = 0.005) -> bool:
+    """Whether `channel` has od's largest share, ties included (within half a point, as the
+    shares are shown): near-copies of one sensor (TP3 and Reservoirs) split it evenly, and
+    either can be listed first."""
+    return bool(channel in share and share[channel] >= share.iloc[0] - tol)
+
+
 def bar(o: pd.DataFrame, c: float) -> float:
     """The score od labels above at contamination c: the (1 - c) quantile of the file's valid scores."""
     return float(np.percentile(o.anomaly_score.dropna().to_numpy(dtype=float), 100 * (1 - c)))
@@ -147,7 +154,7 @@ def main(argv=None) -> int:
                 share = attribution_shares(o, e, chans)
                 said = ", ".join(f"{c} {x:.0%}" for c, x in share[:a.show].items())
                 row |= {"attribution": {c: round(float(x), 3) for c, x in share.items()},
-                        "top_agrees": share.index[0] == top.index[0].rsplit(" ", 1)[0]}
+                        "top_agrees": top_agrees(share, top.index[0].rsplit(" ", 1)[0])}
                 line += f"\n       od: {said}" + ("" if row["top_agrees"] else "  (top differs)")
                 cell = f" {said} |"
             js[name].append(row)

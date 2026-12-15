@@ -103,6 +103,12 @@ def test_attribution_skipped_reads_the_session_events(monkeypatch):
     assert discover.attribution_skipped("ses_1") == ""
 
 
+def test_top_agrees_counts_a_tie_for_first():
+    share = pd.Series({"Reservoirs": 0.26, "TP3": 0.26, "H1": 0.18})   # one pressure read twice
+    assert review.top_agrees(share, "TP3") and review.top_agrees(share, "Reservoirs")
+    assert not review.top_agrees(share, "H1") and not review.top_agrees(share, "TP2")
+
+
 # --- credentials ----------------------------------------------------------------
 
 @pytest.fixture

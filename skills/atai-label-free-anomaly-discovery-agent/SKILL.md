@@ -307,14 +307,16 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score,sensor_sc
 
 `review.py` adds `od`'s split to each episode when the columns are there: each channel's
 share of the episode's score above 1, and whether its top channel is the one the
-description from the data (next section) puts first. **Expect, on the sample** (production,
+description from the data (next section) puts first. A tie for first counts (within half a
+point, as the shares are shown): `TP3` and `Reservoirs` split one pressure evenly, and either
+can be listed first. **Expect, on the sample** (production,
 2026-12-14; the same windows, labels and episodes as without `attribution`):
 
 ```
   1. 2020-07-15 12:51 -> 2020-07-15 16:51    4 windows  peak 4.69  Motor_current spread -12, TP2 level +9, H1 level -8
        od: TP2 27%, H1 23%, Oil_temperature 14%  (top differs)
   2. 2020-07-14 01:39 -> 2020-07-14 03:39    2 windows  peak 3.81  TP3 spread +27, Reservoirs spread +27, TP3 level -16
-       od: Reservoirs 26%, TP3 26%, H1 18%  (top differs)
+       od: Reservoirs 26%, TP3 26%, H1 18%
 ```
 
 Read both: they answer different questions. The description says how far each channel
@@ -324,7 +326,7 @@ windows. On pressure swings they agree (`TP3` and `Reservoirs`, as one sensor, f
 the leak-like episodes `od` spreads the score over `TP2`, `H1`, `Motor_current` and the
 reservoir pressures, none over ~27%: the episode is unusual in several sensors at once. On
 the [quickstart](https://github.com/archetypeai/label-free-anomaly-discovery-agent-example-metropt-quickstart)'s
-three files the two put the same channel first in 7 of 15 episodes.
+three files the two put the same channel first in 8 of 15 episodes.
 
 ## Turning scores into episodes (not part of the agent)
 
