@@ -98,11 +98,15 @@ def check_attribution(out: Path, values: dict) -> str:
 
 
 def attribution_skipped(session_id: str) -> str:
-    """The warning od posts when it could not split the scores, or ''."""
-    for e in od_api.agents().sessions.get_events(session_id, limit=100).get("data", []):
-        if "sensor attribution skipped" in json.dumps(e):
-            return json.dumps(e)[:300]
-    return ""
+    """The warning od posts when it could not split the scores, or ''. It comes once, on any page."""
+    after = None
+    while True:
+        page = od_api.agents().sessions.get_events(session_id, limit=100, after=after)
+        for e in page.get("data", []):
+            if "sensor attribution skipped" in json.dumps(e):
+                return json.dumps(e)[:300]
+        if not (after := page.get("next_cursor")):
+            return ""
 
 
 def setup(st: dict, state_path: Path, project: str, key: str, values: dict) -> None:

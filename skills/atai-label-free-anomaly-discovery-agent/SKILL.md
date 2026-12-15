@@ -9,7 +9,7 @@ description: >
   per window: no reference data, no labels, nothing trained ahead of time. Covers the calls,
   the four values to set, choosing the window, where `od` draws the line (`contamination`)
   and setting it for a review budget without labels,
-  the output schema and its checks, which sensors drove a score (`--sensor-attribution`, on Dev),
+  the output schema and its checks, which sensors drove a score (`--sensor-attribution`),
   turning scores into episodes a person can review,
   grading against maintenance records when they exist, cleanup, and measured platform
   behaviour. Use when the user has a batch of unlabeled sensor data, no known-good period,
@@ -149,7 +149,7 @@ python cleanup.py --out out                     # list; --yes to delete
 
 `--sensor-attribution` adds `od`'s split of each score by sensor
 ([below](#which-sensors-drove-a-score-attribution)). It needs a deployment whose `od` lists
-`attribution` (Dev as of 2026-12-07); elsewhere, drop it: everything else is the same,
+`attribution` (production as of 2026-12-14); elsewhere, drop it: everything else is the same,
 without the split. A copy of `od` keeps the values it was made with, so to run the same
 files both ways, give the second run its own `--out` and `--key`.
 
@@ -307,8 +307,8 @@ finish_timestamp,start_timestamp,predicted_label,invalid,anomaly_score,sensor_sc
 
 `review.py` adds `od`'s split to each episode when the columns are there: each channel's
 share of the episode's score above 1, and whether its top channel is the one the
-description from the data (next section) puts first. **Expect, on the sample** (Dev,
-2026-12-07; the same windows, labels and episodes as without `attribution`):
+description from the data (next section) puts first. **Expect, on the sample** (production,
+2026-12-14; the same windows, labels and episodes as without `attribution`):
 
 ```
   1. 2020-07-15 12:51 -> 2020-07-15 16:51    4 windows  peak 4.69  Motor_current spread -12, TP2 level +9, H1 level -8
@@ -395,12 +395,12 @@ Production, 2026-11-12, developer key (and an earlier run, with the same results
   the same valid windows, every label, scores within 1.5% (Omega run on another GPU).
 - **The result `ref` is a root path**, `/api/files/fil_…/content`. Appending it to `…/api`
   gives `/api/api/…` and a 404.
-- **`attribution` (Dev, 2026-12-07, developer key):** on the sample and the quickstart's
+- **`attribution` (production, 2026-12-14, developer key):** on the sample and the quickstart's
   three files, every valid window's sensor scores add up to `anomaly_score − 1` within
   2×10⁻⁷, invalid windows have `NaN`, and labels are identical to a run without it (scores
   within 0.5%). ~2 min a file.
 - **Not available:** serving (`od` needs the whole file before it can fit), Optimizations
-  and Evals; `attribution` on production (as of 2026-12-07).
+  and Evals.
 
 ## Cleanup
 

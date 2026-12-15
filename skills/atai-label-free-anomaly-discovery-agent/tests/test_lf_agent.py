@@ -94,11 +94,12 @@ def test_attribution_check_wants_every_sensor_adding_up_to_the_score(tmp_path):
 
 
 def test_attribution_skipped_reads_the_session_events(monkeypatch):
-    events = {"data": [{"level": "warn", "message": "sensor attribution skipped: requires metric l1 or l2"}]}
-    fake = SimpleNamespace(sessions=SimpleNamespace(get_events=lambda sid, limit=None: events))
+    pages = {None: {"data": [{"level": "info", "message": "completed"}], "next_cursor": "c1"},
+             "c1": {"data": [{"level": "warn", "message": "sensor attribution skipped: requires metric l1 or l2"}]}}
+    fake = SimpleNamespace(sessions=SimpleNamespace(get_events=lambda sid, limit=None, after=None: pages[after]))
     monkeypatch.setattr(od_api, "agents", lambda: fake)
-    assert "requires metric l1 or l2" in discover.attribution_skipped("ses_1")
-    events["data"] = [{"level": "info", "message": "completed"}]
+    assert "requires metric l1 or l2" in discover.attribution_skipped("ses_1")   # on the second page
+    pages["c1"]["data"] = [{"level": "info", "message": "running"}]
     assert discover.attribution_skipped("ses_1") == ""
 
 
