@@ -57,7 +57,8 @@ your CSV ──► od: windows ─┬─► Omega 1.5 ─► PCA per channel ─
 - You have normal-only data to fit on and want to score new data against it, in batch or
   live: the Anomaly Discovery agent, [`atai-anomaly-discovery-agent`](../atai-anomaly-discovery-agent/SKILL.md)
 - The fault is named and a few labelled incidents exist: [`atai-rare-event-detection-agent`](../atai-rare-event-detection-agent/SKILL.md)
-- You need a state per window: [`atai-operational-state-monitoring-agent`](../atai-operational-state-monitoring-agent/SKILL.md)
+- You need a state per window: [`atai-operational-state-monitoring-agent`](../atai-operational-state-monitoring-agent/SKILL.md),
+  or without labels, [`atai-state-discovery-agent`](../atai-state-discovery-agent/SKILL.md)
 - The data still needs a grid, gap handling or cutting into files: [`atai-label-free-anomaly-discovery-agent-data-prep`](../atai-label-free-anomaly-discovery-agent-data-prep/SKILL.md) first
 
 | | Label-Free Anomaly Discovery (`od`) | Anomaly Discovery (`ad`) |

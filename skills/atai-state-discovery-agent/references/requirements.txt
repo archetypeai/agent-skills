@@ -1,0 +1,5 @@
+# The API calls go through the official Archetype AI python client; map.py and compare.py need scikit-learn
+archetypeai>=26.12.7.0
+numpy>=1.26
+pandas>=2.1
+scikit-learn>=1.4
