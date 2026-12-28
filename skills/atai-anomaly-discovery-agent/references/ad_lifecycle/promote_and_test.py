@@ -29,7 +29,7 @@ import sys
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import agents, authorize, check_auth, files_url, list_trials, load_dotenv, report_anomaly, request, root, same_deployment, upload_all, wait  # noqa: E402
+from atai_api import agents, check_auth, client, list_trials, load_dotenv, patient, report_anomaly, root, same_deployment, upload_all, wait  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 
@@ -56,12 +56,11 @@ def promote(run, trial, name, key=None):
     if trial.get("promoted_blueprint"):
         bp = trial["promoted_blueprint"]
         return {"id": bp["id"], "key": bp["blueprint_key"], "trial": trial["id"], "values": vals}
-    url = f"{agents()}/optimizations/{run['optimization']}/trials/{trial['id']}/promote"
-    body = {"name": f"{name} (w {vals.get('window_size')}, step {vals.get('step_size')}, k {vals.get('n_neighbors')}, "
-                    f"{vals.get('metric')}, PCA {vals.get('pca_components')}, threshold {vals.get('threshold')})",
-            "description": f"Promoted from {run['optimization']}, trial {trial['id']}."}
+    label = (f"{name} (w {vals.get('window_size')}, step {vals.get('step_size')}, k {vals.get('n_neighbors')}, "
+             f"{vals.get('metric')}, PCA {vals.get('pca_components')}, threshold {vals.get('threshold')})")
     # the platform's key unless one is asked for: choosing it needs the admin role outside projects
-    bp = request("POST", url, {**body, "blueprint_key": key} if key else body)
+    bp = patient(agents().optimizations.promote_trial, run["optimization"], trial["id"], blueprint_key=key,
+                 name=label, description=f"Promoted from {run['optimization']}, trial {trial['id']}.")
     return {"id": bp["id"], "key": bp["blueprint_key"], "trial": trial["id"], "values": vals}
 
 
@@ -139,20 +138,19 @@ def main(argv=None):
     if "eval" not in state:
         test = role_paths(a.roles, m, "test")
         ids = upload_all(test, a.roles, cache_path(a.out), prefix=a.name, log=log)
-        ev = request("POST", f"{agents()}/evals", {
-            "blueprint_id": bp["id"], "name": f"{a.name} test {stamp()}", "emit_predictions": True,
-            "examples": [example(os.path.basename(p), ids[p]) for p in test]})
+        ev = patient(agents().evals.create, bp["id"], [example(os.path.basename(p), ids[p]) for p in test],
+                     name=f"{a.name} test {stamp()}", emit_predictions=True)
         state["eval"] = ev["id"]
         json.dump(state, open(sf, "w"), indent=1)
         log(f"eval {ev['id']}: {len(test)} test files")
-    ev = wait(f"{agents()}/evals/{state['eval']}", state["eval"], log=log)
+    ev = wait(agents().evals.get, state["eval"], log=log)
     if ev["status"] != "completed" or not ev.get("metrics_report"):
         sys.exit(f"eval {state['eval']} ended {ev['status']}: {ev.get('error')}")
     pred = next(x["id"] for x in ev["output_artifacts"] if x.get("metadata", {}).get("kind") == "predictions")
-    raw = request_raw(f"{files_url()}/download/{pred}")
-    with open(os.path.join(a.out, "test-predictions.ndjson"), "wb") as fh:
-        fh.write(raw)
-    preds = [json.loads(x) for x in raw.decode().splitlines() if x.strip()]
+    path = os.path.join(a.out, "test-predictions.ndjson")
+    patient(client().files.local.download, pred, path)
+    with open(path, encoding="utf-8") as fh:
+        preds = [json.loads(x) for x in fh if x.strip()]
     v = bp["values"]
     per_type, abstained = check(a.roles, m, ev, preds, v["window_size"], v["step_size"])
     r = report_anomaly(ev["metrics_report"])
@@ -168,14 +166,6 @@ def main(argv=None):
               open(os.path.join(a.out, "test.json"), "w"), indent=1)
     print(f"\nnext: python deliver.py --roles {a.roles} --out {a.out} --name {a.name}")
     return 0
-
-
-def request_raw(url):
-    import urllib.request
-    req = urllib.request.Request(url)
-    authorize(req)
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        return resp.read()
 
 
 if __name__ == "__main__":

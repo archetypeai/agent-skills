@@ -20,7 +20,8 @@ pass its promoted blueprint's id.
 Scoring is deliberately not precision/recall: run-to-failure data has no per-window ground
 truth. See `score()` and SKILL.md.
 
-Stdlib only, on the same HTTP helper as Path 2 (ad_lifecycle/atai_http.py). Reads
+On the official python client (`pip install archetypeai`), through the same helper as Path 2
+(ad_lifecycle/atai_api.py). Reads
 ATAI_API_KEY and ATAI_API_ENDPOINT from the environment or the nearest .env.
 """
 from __future__ import annotations
@@ -31,13 +32,13 @@ import os
 import statistics
 import sys
 import time
-import urllib.request
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "ad_lifecycle"))
-from atai_http import (TERMINAL, agents, authorize, check_auth, create_package, deploy, deployment_ready, end,  # noqa: E402
-                       lifecycle_url, load_dotenv, open_session, package_ready, project_url, request,
-                       result_url, upload_file)
+from atai_api import (TERMINAL, ApiError, agents, check_auth, client, create_package, deploy,  # noqa: E402
+                      deployment_ready, end, get, list_all, load_dotenv, open_session, package_ready, patient,
+                      results, upload_file)
+from atai_api import download as fetch  # noqa: E402
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -63,16 +64,10 @@ SUSTAIN = 3
 
 def project_id(name: str = PROJECT) -> str:
     """Your project of that name, created on first use."""
-    found, after = [], ""
-    while True:                                    # every page: the cursor is opaque, passed back as is
-        page = request("GET", f"{project_url()}?limit=1000{after}")
-        found += [p for p in page.get("data", []) if p["name"] == name]
-        if not page.get("has_more"):
-            break
-        after = f"&after={page['next_cursor']}"
+    found = [p for p in list_all(client().projects.list) if p["name"] == name]
     if found:
         return found[0]["id"]
-    pid = request("POST", project_url(), {"name": name})["id"]
+    pid = patient(client().projects.create, name)["id"]
     print(f"created project {pid} ({name!r})")
     return pid
 
@@ -80,19 +75,18 @@ def project_id(name: str = PROJECT) -> str:
 def demo_copy(pid: str) -> dict:
     """The project's copy of the demo blueprint, copied on first use. Copying needs only the
     right to modify the project. A key in a project resolves only with ?project_id=."""
-    found = [bp for bp in request("GET", f"{agents()}/blueprints?project_id={pid}&key={COPY_KEY}")["data"]
+    found = [bp for bp in list_all(agents().blueprints.list, project_id=pid, key=COPY_KEY)
              if bp["blueprint_key"] == COPY_KEY]
     if found:
         return found[0]
-    bp = request("POST", f"{agents()}/blueprints/{DEMO_BLUEPRINT}/copy",
-                 {"project_id": pid, "blueprint_key": COPY_KEY})
+    bp = patient(agents().blueprints.copy, DEMO_BLUEPRINT, pid, COPY_KEY)
     print(f"copied {DEMO_BLUEPRINT} into {pid} as {COPY_KEY} ({bp['id']})")
     return bp
 
 
 def blueprint_threshold(blueprint_id: str) -> float:
     """The threshold the blueprint labels at, for scoring the same way client-side."""
-    doc = request("GET", f"{agents()}/blueprints/{blueprint_id}").get("document") or {}
+    doc = patient(agents().blueprints.get, blueprint_id).get("document") or {}
     value = (doc.get("values") or {}).get("threshold")
     if value is None:
         print(f"warning: {blueprint_id} names no threshold; scoring at the demo's {DEFAULT_THRESHOLD}")
@@ -116,7 +110,7 @@ def poll(session_id: str, timeout_s: int = 3600, interval_s: int = 5) -> dict:
     deadline = time.time() + timeout_s
     last = None
     while time.time() < deadline:
-        ses = request("GET", lifecycle_url("sessions", session_id))
+        ses = get("sessions", session_id)
         if ses.get("status") != last:
             last = ses.get("status")
             print(f"  {last}")
@@ -128,7 +122,7 @@ def poll(session_id: str, timeout_s: int = 3600, interval_s: int = 5) -> dict:
 
 def last_events(session_id: str, n: int = 5) -> list:
     """The session's latest events, newest first."""
-    return request("GET", lifecycle_url("sessions", session_id) + "/events?limit=" + str(n)).get("data", [])
+    return patient(agents().sessions.get_events, session_id, limit=n).get("data", [])
 
 
 # The platform can report a run completed while its output file is still being
@@ -236,18 +230,8 @@ def complete_results(fetch, wait_s=ARTIFACT_WAIT_S):
         time.sleep(15)
 
 
-def fetch(ref: str, out_path: str) -> None:
-    req = urllib.request.Request(result_url(ref))
-    authorize(req)
-    with urllib.request.urlopen(req, timeout=300) as resp, open(out_path, "wb") as fh:
-        fh.write(resp.read())
-
-
 def download_results(session_id: str, out_path: str, input_csv: str | None = None) -> str | None:
-    def _fetch():
-        return request("GET", lifecycle_url("sessions", session_id) + "/results").get("data", [])
-
-    items = complete_results(_fetch)
+    items = complete_results(lambda: results(session_id))
     if not items:
         # The single most important check in this script. A run whose windows
         # were all invalidated reports `completed` with NO results.
@@ -257,7 +241,7 @@ def download_results(session_id: str, out_path: str, input_csv: str | None = Non
         return None
     # Each item nests its fields one level down: {id, port_name, data: {ref, filename,
     # num_bytes, ...}}. `ref` is a root path, /api/files/<fil_…>/content, which already
-    # carries /api: result_url resolves it against the deployment root.
+    # carries /api: atai_api.download resolves it against the deployment root.
     inner = items[0].get("data") or {}
     if not inner.get("ref"):
         print(f"  results present but no ref in the entry: {items[0]!r}")
@@ -384,7 +368,7 @@ def run(blueprint_id: str, file_id: str, out_path: str, input_csv: str, name: st
             try:                                   # each tried even when one before it fails
                 end(kind, obj["id"])
                 deleted.append(obj["id"])
-            except (RuntimeError, SystemExit) as e:
+            except (ApiError, SystemExit) as e:
                 left.append(obj["id"])
                 print(f"could not delete {obj['id']}: {str(e).splitlines()[0][:200]}")
         if deleted:

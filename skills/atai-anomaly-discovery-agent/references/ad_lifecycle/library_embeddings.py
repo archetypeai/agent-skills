@@ -52,9 +52,9 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready, lifecycle_url,  # noqa: E402
-                       list_trials, load_dotenv, open_session, package_ready, ready_package, request, root,
-                       same_deployment, upload_all, upload_file, wait, wait_for)
+from atai_api import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready, get,  # noqa: E402
+                      list_trials, load_dotenv, open_session, package_ready, patient, query, ready_package, root,
+                      same_deployment, upload_all, upload_file, wait, wait_for)
 from common import base_values, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import download, poll  # noqa: E402
 from promote_and_test import promote  # noqa: E402
@@ -83,20 +83,20 @@ def embeddings_blueprint(a, m, test, state, save):
         lib, val = role_paths(a.roles, m, "library"), role_paths(a.roles, m, "validation")
         ids = upload_all(lib + val, a.roles, cache_path(a.out), prefix=a.name, log=log)
         pinned = {k: v for k, v in vals.items() if k != "n_neighbors"}
-        o = request("POST", f"{agents()}/optimizations", {
-            "name": f"{a.name} embeddings {stamp()}", "blueprint_id": base["id"], "primary": "anomaly.macro_f1",
-            "overrides": {"values": {**base_values(m), **pinned, "output_score": True, "output_embeddings": True}},
+        o = patient(
+            agents().optimizations.create, base["id"], objective=None, primary="anomaly.macro_f1",
+            name=f"{a.name} embeddings {stamp()}", max_trials=1,
+            overrides={"values": {**base_values(m), **pinned, "output_score": True, "output_embeddings": True}},
             # the search space can't be empty: k, with the trial's one value
-            "search_space": {"parameters": {"n_neighbors": {
+            search_space={"parameters": {"n_neighbors": {
                 "kind": "value", "spec": {"type": "categorical", "values": [vals["n_neighbors"]]}}}},
-            "budget": {"max_trials": 1},
-            "training_examples": [example(os.path.basename(p), ids[p], training=True) for p in lib],
-            "validation_examples": [example(os.path.basename(p), ids[p]) for p in val]})
+            training_examples=[example(os.path.basename(p), ids[p], training=True) for p in lib],
+            validation_examples=[example(os.path.basename(p), ids[p]) for p in val])
         state["embeddings_optimization"] = o["id"]
         save()
         log(f"optimization {o['id']}: 1 trial at {test['blueprint']['key']}'s values, embeddings on")
     opt_id = state["embeddings_optimization"]
-    opt = wait(f"{agents()}/optimizations/{opt_id}", opt_id, log=log)
+    opt = wait(agents().optimizations.get, opt_id, log=log)
     trial = next((t for t in list_trials(opt_id) if t["status"] == "completed"), None)
     if opt["status"] != "completed" or not trial:
         sys.exit(f"{opt_id} is {opt['status']} with no completed trial: move {a.out}/library_state.json aside to try again")
@@ -159,16 +159,14 @@ def serving_session(a, emb, sp):
 
 def session_blueprints(session_id):
     """The blueprint ids a session runs: its deployment's package's."""
-    dpl = request("GET", lifecycle_url("sessions", session_id))["deployment_id"]
-    pkg = request("GET", lifecycle_url("deployments", dpl))["package_id"]
-    return request("GET", lifecycle_url("packages", pkg)).get("blueprint_ids", [])
+    pkg = get("deployments", get("sessions", session_id)["deployment_id"])["package_id"]
+    return [b["blueprint_id"] for b in get("packages", pkg).get("blueprints", [])]
 
 
 def run_serving(a, files, session, window, step, channels):
     """Each library file's windows, one /query each, written in the batch output's shape."""
-    def query(chunk):
-        rec = request("POST", lifecycle_url("sessions", session) + "/query", query_body(chunk, a.model),
-                      idempotent=True)["response"]["data"][0]
+    def embed(chunk):
+        rec = query(session, query_body(chunk, a.model))["response"]["data"][0]
         missing = [c for c in channels if f"embedding_{c}" not in rec]
         if missing:
             sys.exit(f"the session's answer has no embedding_{missing[0]}: its blueprint needs output_embeddings: true")
@@ -182,7 +180,7 @@ def run_serving(a, files, session, window, step, channels):
             df = pd.read_csv(os.path.join(a.roles, f["file"]))
             X, ts = df[channels].to_numpy(float), df[a.timestamp_column].to_numpy(float)
             first = starts(len(X), window, step)
-            recs = list(pool.map(query, [X[i:i + window] for i in first]))
+            recs = list(pool.map(embed, [X[i:i + window] for i in first]))
             rows = [{"start_timestamp": ts[i], "finish_timestamp": ts[i + window - 1], "invalid": r.get("invalid", False),
                      "anomaly_score": r["anomaly_score"],
                      **{f"embedding_{c}": json.dumps(r[f"embedding_{c}"]) for c in channels}}
