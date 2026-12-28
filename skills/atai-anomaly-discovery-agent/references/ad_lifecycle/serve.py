@@ -41,8 +41,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (check_auth, create_package, deploy, deployment_ready, end as end_one, lifecycle_url,  # noqa: E402
-                       load_dotenv, open_session, package_ready, request, root, same_deployment, wait_for)
+from atai_api import (ApiError, check_auth, create_package, deploy, deployment_ready, end as end_one,  # noqa: E402
+                      load_dotenv, open_session, package_ready, query, root, same_deployment, wait_for)
 from common import load_manifest, log  # noqa: E402
 
 MODEL = "ad"          # the name a query gives in `model`
@@ -123,7 +123,7 @@ def end(ex):
             continue
         try:
             end_one(kind, obj)
-        except RuntimeError as e:
+        except ApiError as e:
             log(f"cleanup: {e}; cleanup.py retries it")
             ok = False
     return ok
@@ -198,7 +198,7 @@ def main(argv=None):
                 count = min(wpq, n - k)
                 t = time.time()
                 chunk = X[first + k * step:first + (k + count - 1) * step + window]
-                answer = request("POST", lifecycle_url("sessions", ex["session"]) + "/query", query_body(chunk), idempotent=True)
+                answer = query(ex["session"], query_body(chunk))
                 latency.append(time.time() - t)
                 records = (answer.get("response") or {}).get("data")
                 if not isinstance(records, list) or len(records) != count:

@@ -1,3 +1,4 @@
-# Path 2: numpy, pandas (score.py, promote_and_test.py); the rest is stdlib.
+# Path 2: the official client, and numpy and pandas for the scoring and the replay.
+archetypeai>=26.12.7.0
 numpy>=2.3
 pandas>=2.0
