@@ -2,6 +2,8 @@
 
 [![skills.sh](https://www.skills.sh/b/archetypeai/agent-skills)](https://www.skills.sh/archetypeai/agent-skills)
 
+> **New to Newton?** [Request a free 14-day trial](https://www.archetypeai.io/try-newton?utm_source=github&utm_campaign=free-trial&utm_content=agent-skills&utm_medium=readme) to get an API key. No credit card needed.
+
 Agent skills for building applications with [Archetype AI's Newton](https://www.archetypeai.io/) — a real-time sensor intelligence platform that understands physical world data through foundation models.
 
 Inspired by [mongodb/agent-skills](https://github.com/mongodb/agent-skills).
