@@ -1,10 +1,14 @@
 """Network-free tests for the atai-newton-c-fine-tuning references (python -m pytest)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "references"))
 
@@ -24,6 +28,113 @@ class ApiBase(unittest.TestCase):
         self.assertEqual(api.ref_path("/api/files/fil_1/content"), "/files/fil_1/content")
         self.assertEqual(api.ref_path("/v0.5/files/x"), "/files/x")
         self.assertEqual(api.ref_path("/files/x"), "/files/x")
+
+
+class FakeFiles:
+    def __init__(self, error=None):
+        self.local, self.error, self.sent = self, error, []
+
+    def get_metadata(self, file_id):
+        if self.error:
+            raise self.error
+        if file_id not in [name for name, _ in self.sent]:
+            raise api.ApiError({}, status_code=404)
+        return {"file_id": file_id, "is_valid": True}
+
+    def upload(self, path):
+        self.sent.append((Path(path).name, Path(path).read_text()))
+        return {"file_id": Path(path).name}
+
+
+class FakeClient:
+    """Stands in for ArchetypeAI: records each POST, answers GETs from a list."""
+    api_endpoint = "https://x/api"
+
+    def __init__(self, gets=(), files=None):
+        self.gets, self.posts, self.files = list(gets), [], files
+
+    def requests_get(self, url, params=None):
+        answer = self.gets.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def requests_post(self, url, data_payload, additional_headers=None, idempotent=False):
+        self.posts.append((url, data_payload, idempotent))
+        return {"id": "job_1"}
+
+    def requests_download(self, url):
+        return mock.Mock(text=url)
+
+
+def use(fake):
+    return mock.patch.object(api, "client", lambda: fake)
+
+
+class Client(unittest.TestCase):
+    def test_tagged_and_built_from_the_environment(self):
+        env = {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://platform.u1.archetypeai.app"}
+        api.client.cache_clear()
+        with mock.patch.dict("os.environ", env), mock.patch.object(api, "load_dotenv"):
+            c = api.client()
+        api.client.cache_clear()
+        self.assertEqual(c.api_endpoint, "https://platform.u1.archetypeai.app/api")
+        self.assertEqual(c.auth_headers["X-Atai-Client"], "agent_skills")
+
+    def test_a_create_is_never_marked_safe_to_repeat(self):
+        fake = FakeClient()
+        with use(fake):
+            api.post("/fine-tuning/jobs", {"model": "m"})
+        self.assertEqual(fake.posts, [("https://x/api/fine-tuning/jobs", '{"model": "m"}', False)])
+
+    def test_output_download_keeps_one_api_prefix(self):
+        with use(FakeClient()):
+            self.assertEqual(api.fetch_ref("/api/files/fil_1/content"), "https://x/api/files/fil_1/content")
+
+
+class Upload(unittest.TestCase):
+    def test_file_goes_up_under_its_content_name(self):
+        files = FakeFiles()
+        with tempfile.TemporaryDirectory() as d, use(FakeClient(files=files)):
+            p = Path(d, "train.csv")
+            p.write_text("a")
+            name = api.upload(p)
+            self.assertEqual(name, api.upload_name(p))
+            self.assertEqual(api.upload(p), name)          # again: reused, not replaced
+            self.assertEqual(files.sent, [(name, "a")])
+            p.write_text("b")
+            self.assertNotEqual(name, api.upload_name(p))
+
+    def test_only_a_404_means_not_uploaded_yet(self):
+        with tempfile.TemporaryDirectory() as d, use(FakeClient(files=FakeFiles(api.ApiError({}, status_code=403)))):
+            p = Path(d, "train.csv")
+            p.write_text("a")
+            self.assertRaises(api.ApiError, api.upload, p)
+
+
+class Watch(unittest.TestCase):
+    def watch(self, gets, **kw):
+        out = io.StringIO()
+        with use(FakeClient(gets)), mock.patch.object(api.time, "sleep"), contextlib.redirect_stdout(out):
+            job = api.watch("/fine-tuning/jobs/ftj_1", api.FT_TERMINAL, feed="logs", **kw)
+        return job, out.getvalue()
+
+    def test_survives_an_outage_and_prints_each_event_once(self):
+        event = {"id": "e1", "level": "FAILED", "type": "training.failed", "message": "Read-only file system"}
+        job, out = self.watch([{"status": "RUNNING"}, {"data": [event]}, api.ApiError({}, status_code=503),
+                               api.ApiError("no answer"), {"status": "FAILED"}, {"data": [event]}])
+        self.assertFalse(api.succeeded(job))
+        self.assertEqual(out.count("FAILED training.failed: Read-only file system"), 1)
+
+    def test_a_wrong_id_stops_at_once(self):
+        with self.assertRaises(api.ApiError):
+            self.watch([api.ApiError({}, status_code=404)])
+
+    def test_completed_is_not_enough(self):
+        self.assertTrue(api.succeeded({"status": "COMPLETED", "outcome": "SUCCESS"}))
+        self.assertTrue(api.succeeded({"status": "SUCCEEDED"}))
+        self.assertFalse(api.succeeded({"status": "COMPLETED", "outcome": "FAILED"}))
+        self.assertFalse(api.succeeded({"status": "CANCELLED"}))
 
 
 class Pagination(unittest.TestCase):
@@ -64,10 +175,6 @@ class Bodies(unittest.TestCase):
         self.assertEqual(api.best_checkpoint(cks)["id"], "b")
         self.assertEqual(api.best_checkpoint([{"id": "z"}])["id"], "z")
         self.assertIsNone(api.best_checkpoint([]))
-
-    def test_success_covers_both_spellings(self):
-        self.assertEqual(api.FT_SUCCESS, {"SUCCEEDED", "COMPLETED"})
-        self.assertTrue(api.FT_SUCCESS <= api.FT_TERMINAL)
 
 
 class Records(unittest.TestCase):
