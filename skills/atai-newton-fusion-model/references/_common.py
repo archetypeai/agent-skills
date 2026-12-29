@@ -106,7 +106,7 @@ def query(
       * `multi_image=True` — multi-image mode: each image is independent.
       * `multi_image=False` + `query_metadata` (raw_fps / frames_indices /
         total_num_frames) — the images are frames of ONE video. Without the
-        query_metadata triple this shape fails with 400 query_failed.
+        query_metadata triple this shape fails with 500 query_failed.
     """
     body: dict[str, Any] = {
         "query": user_query,

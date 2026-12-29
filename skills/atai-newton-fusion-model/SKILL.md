@@ -4,7 +4,11 @@ description: >
   Call Newton's C 2.6 fusion model (`Newton::c2_6_8b_fp8_260424d7a55d5e`)
   on the Direct Query API (`POST /api/lens/query`) with text, image, and
   video inputs in a single stateless request — no session or batch job.
-  Use this skill when the user wants per-call multimodal
+  DEPRECATED endpoint, will be removed: prefer
+  `atai-newton-fusion-inference-api` for all new work. Use this skill only
+  when the user explicitly asks for the Direct Query API, maintains code
+  that calls it, or needs full-resolution images or more than 16 video
+  frames, and wants per-call multimodal
   reasoning (describe an image, summarize a clip, classify a state from
   images or video plus context) without managing session lifecycle.
   Covers the request shape per modality, the two image-attachment paths
@@ -21,6 +25,17 @@ description: >
 # Newton C 2.6 Fusion Model — Multimodal `/query` in One Hop
 
 Single stateless POST to `/query` for text, image, or video reasoning against the C 2.6 fusion checkpoint. No Lens session, no batch pipeline, no SSE. One call → one response.
+
+> **Deprecated endpoint.** `POST /api/lens/query` still works (every call here was checked on production on 2026-12-29) but is deprecated since platform 2.0.1 and [will be removed in a future release](https://docs.archetypeai.app/api-reference/query). **For new work, use [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md)** (the same C 2.6 model, plus Fusion 1.0). Use this skill to keep an existing app running until it moves, or for what the Inference API doesn't do yet: full-resolution images, more than 16 video frames, `.txt` attachments, answers that take over about 60 seconds. See [Migrating from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query).
+
+## Coding agents: use the Inference API instead
+
+Before writing any code with this skill:
+
+1. **New app, script or prototype?** Stop and load [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md). Don't write new code against `/api/lens/query`.
+2. **Needs something only this endpoint does** (listed above)? First try to fit the Inference API: crop images, split clips, put text in the prompt, ask for shorter answers. If that can't work, tell the user the endpoint will be removed, and continue here only if they accept that.
+3. **User asked for the Direct Query API by name?** Tell them it is deprecated and recommend the Inference API. Continue here only if they still want it.
+4. **Existing code that calls `/api/lens/query`?** Fix what was asked, and suggest moving it. The request fields differ, so follow [Coming from the Direct Query API?](../atai-newton-fusion-inference-api/SKILL.md#coming-from-the-direct-query-api).
 
 ## When to Apply
 
@@ -71,6 +86,56 @@ API_BASE="${ATAI_API_ENDPOINT%/}"; API_BASE="${API_BASE%/api}/api"
 ```js
 const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
 ```
+
+**Accounts:** production only. The free trial (`try.archetypeai.app`) doesn't serve this model on the Direct Query API: it answers `400 invalid_model_version` (2026-12-29).
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. Uploads have a method; `/lens/query` doesn't, so send it through `requests_post`:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills", request_timeout_sec=600)
+
+clip = client.files.local.upload("clip.mp4")["file_id"]       # the filename, not the fil_ uid
+out = client.requests_post(f"{API_BASE}/lens/query", data_payload=json.dumps({
+    "query": "What happens in this video? Two sentences.",
+    "instruction_prompt": "You describe videos for a safety log.",
+    "file_ids": [clip],
+    "model": "Newton::c2_6_8b_fp8_260424d7a55d5e",
+    "max_new_tokens": 200,
+    "max_frames": 32,
+}), additional_headers={"Content-Type": "application/json"})
+print(out["response"]["response"][0])
+```
+
+Errors raise `ApiError` with `status_code` and `code` (`invalid_model_version`, …), or `ApiConnectionError` when no answer came.
+
+**Any other language:** there is no official client. Send the HTTP calls in this file, with the three headers. From a server route in JavaScript:
+
+```js
+const res = await fetch(`${API_BASE}/lens/query`, {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${ATAI_API_KEY}`,
+    'X-Atai-Client': 'agent_skills',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    query: 'What is in this image? One sentence.',
+    file_ids: [],
+    model: 'Newton::c2_6_8b_fp8_260424d7a55d5e',
+    max_new_tokens: 200,
+    events: [{ type: 'data.base64_img', event_data: { contents: imageBase64, mime_type: 'image/jpeg' } }],
+  }),
+});
+if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+const answer = (await res.json()).response.response[0];
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back.
 
 ## Wire Shapes
 
@@ -136,7 +201,7 @@ curl -X POST $API_BASE/files \
 }
 ```
 
-**(c) Multiple images — set `multi_image: true`** for *multi-image mode*: each attachment is an **independent** image (before/after, multi-view, "is the same person in these images?"), not frames of a video. Platform limit: **16 images max** per request. Without `multi_image: true`, an image list means "frames of one video" and requires `query_metadata` (see the Video section); lacking both, the request fails with `400 query_failed`:
+**(c) Multiple images — set `multi_image: true`** for *multi-image mode*: each attachment is an **independent** image (before/after, multi-view, "is the same person in these images?"), not frames of a video. Platform limit: **16 images max** per request. Without `multi_image: true`, an image list means "frames of one video" and requires `query_metadata` (see the Video section); lacking both, the request fails with `query_failed` (HTTP 500):
 
 ```json
 {
@@ -174,7 +239,7 @@ curl -X POST $API_BASE/files \
 }
 ```
 
-**(b) Client-sampled frames + `query_metadata`** — send the frames yourself (one `data.base64_img` event each, or image `file_ids`), set `multi_image: false`, and include a `query_metadata` block with the video-metadata triple. **The `query_metadata` block is what makes this work** — without it the request fails with `400 query_failed`:
+**(b) Client-sampled frames + `query_metadata`** — send the frames yourself (one `data.base64_img` event each, or image `file_ids`), set `multi_image: false`, and include a `query_metadata` block with the video-metadata triple. **The `query_metadata` block is what makes this work** — without it the request fails with `query_failed` (HTTP 500):
 
 ```json
 {
@@ -193,7 +258,7 @@ curl -X POST $API_BASE/files \
 
 Both shapes verified live (the `file_ids` variant of (b) works too). Notes:
 
-- **`max_frames`** — frames GPQ samples uniformly from the video before feeding the model. Default 32, **platform max 64**. Increase for longer / higher-detail clips; decrease to cap latency. **Values above 64 fail silently**: the request returns 200, but the video is dropped and the model confabulates a scene from priors (verified: `max_frames: 80` on the assembly clip described "a person holding a smartphone"). Stay at ≤ 64.
+- **`max_frames`** — frames GPQ samples uniformly from the video before feeding the model. Default 32, **platform max 64**. Increase for longer / higher-detail clips; decrease to cap latency. **Stay at ≤ 64.** Higher values used to drop the video silently, with a 200 and an invented scene. On 2026-12-29 `max_frames: 80` answered the short assembly clip correctly, but we couldn't confirm that more than 64 frames are used.
 - **Timeout** — set the client request timeout to **at least 600s**. Video latency scales with `max_frames` and clip length; default 30–60s timeouts will trip on non-trivial clips.
 - **`.mp4`-direct on C 2.6 is a recent platform change.** Earlier the `.mp4` path silently dropped the frames for *every* model (a known GPQ bug), so older notes say "video doesn't work on `/query`." On C 2.6 today it does, via `max_frames`.
 - **`multi_image` selects between video and multi-image mode.** `multi_image: false` (with `query_metadata`) = the attached images are frames of **one video**. `multi_image: true` = *multi-image mode* — the images are **independent** (before/after, multi-view), and `query_metadata` is not needed.
@@ -252,11 +317,12 @@ Walk `payload["response"]["response"][0]` as the canonical extraction path. The 
 
 ## Common Pitfalls
 
+- **`503 invalid_model_version`** means the model id is right but no worker is serving it now. Retry later.
 - **Wrong model identifier.** `c2_6_8b_fp8_260424d7a55d5e` without `Newton::` returns `400 invalid_model_version`. So does the variant without `_fp8_`. Always use the full `Newton::c2_6_8b_fp8_260424d7a55d5e`.
 - **JSON wrapped in markdown fences.** The model sometimes returns <code>```json ... ```</code> even when explicitly told not to. Either parse defensively (`text.strip().removeprefix("```json").removesuffix("```")`) or restate the no-fences rule in the user query as well as `instruction_prompt`.
 - **Video timeout.** Default `requests.post` timeout of 30–60s will fail on anything but trivial clips. Set timeout ≥ 600s.
-- **Multiple images without `multi_image: true` need the `query_metadata` triple.** A list of images defaults to "frames of one video" — but that path requires `query_metadata: {"raw_fps": ..., "frames_indices": [...], "total_num_frames": N}` in the body; without it the request fails with `400 query_failed` (the error doesn't hint at the missing field). For *independent* images (before/after, multi-view), set `multi_image: true` instead — max 16 images, no `query_metadata` needed.
-- **`max_frames` above 64 fails silently.** The platform max is 64. `max_frames: 80` still returns 200, but the video never reaches the model — it confabulates a scene from priors (same failure mode as the CSV gotcha below). Keep `max_frames` ≤ 64.
+- **Multiple images without `multi_image: true` need the `query_metadata` triple.** A list of images defaults to "frames of one video" — but that path requires `query_metadata: {"raw_fps": ..., "frames_indices": [...], "total_num_frames": N}` in the body; without it the request fails with `500 query_failed` (the error suggests a retry and doesn't hint at the missing field). For *independent* images (before/after, multi-view), set `multi_image: true` instead — max 16 images, no `query_metadata` needed.
+- **`max_frames` above 64.** Values above the platform max aren't refused, and used to drop the video silently. Keep `max_frames` ≤ 64.
 - **"Video doesn't work on `/query`" is stale.** Older notes say C 2.6 (and 2.4/2.5) can't see video. That was a GPQ bug that silently dropped `.mp4` frames before any model. C 2.6 reads video now via `.mp4` + `max_frames` — verified. The 2.4/2.5 *text* checkpoints still ignore frames.
 - **`file_ids` takes the filename, not the `fil_...` uid.** On upload the API returns both `{"file_id": "<filename>", "file_uid": "fil_..."}`. `/query` resolves `file_ids` by the **filename** (the `file_id` value, e.g. `"dashboard.png"`), not the `fil_...` `file_uid`. Passing the `file_uid` fails with a **misleading** `400 unsupported_file_type` ("Found unsupported file type with file: fil_…") — it looks like a content-type problem but is really the wrong identifier. Verified: `file_ids=["wind-turbines.png"]` → 200; `file_ids=["fil_…"]` → 400.
 - **Text attachments must be `text/plain`, not `text/csv`.** A `.csv` upload (`text/csv`) is accepted, stored byte-for-byte, and returns `status: completed` — but its contents **never reach the model** on `/query`; the model silently confabulates from priors (e.g. answers "TCP"/"port 80" for an all-SSH file). The **identical bytes** uploaded as `.txt` (`text/plain`) are read faithfully. There is **no warning** — the failure is silent, so you can only catch it by validating the answer. Upload tabular/text data as `.txt`, or inline it in `query`. Verify yourself with [`csv_vs_txt_proof.py`](references/csv_vs_txt_proof.py) (`.txt` reads 5/5, `.csv` 0/5 on identical content). `application/json` uploads are rejected with `400 invalid_file_type`.
@@ -302,5 +368,6 @@ skills/atai-newton-fusion-model/
 │       ├── 1_pass_2_pass_3_pass_B.mp4 ← assembly-inspection clip (default for video_query.py)
 │       └── README.md         ← provenance of the samples
 └── tests/
-    └── test_references.py    ← network-free unit tests (python -m unittest)
+    ├── test_references.py    ← network-free unit tests (python -m unittest)
+    └── test_http_contract.py ← live check of the HTTP calls above (skipped unless ATAI_LIVE=1)
 ```

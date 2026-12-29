@@ -46,7 +46,7 @@ def _capturing_post(payload: dict, store: dict):
     produce several).
     """
 
-    def _requests_post(self, api_endpoint, data_payload, additional_headers={}):
+    def _requests_post(self, api_endpoint, data_payload, additional_headers={}, idempotent=False):
         body = json.loads(data_payload)
         store.setdefault("bodies", []).append(body)
         store.update(
