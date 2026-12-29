@@ -4,11 +4,11 @@ description: >
   Get time-series embeddings from Archetype AI's Omega encoder
   (`OmegaEncoder::omega_embeddings_1_4`) over the Direct Query API
   (`POST /api/lens/query`) — send a window of sensor readings, get back a
-  fixed-size vector per channel, no batch job and no session. This
-  endpoint is deprecated and will be removed: for new work use
-  `atai-newton-omega-inference-api` (Omega 1.5). Use this
-  skill when the user asks for the Direct Query API or Omega 1.4, or
-  maintains code that calls it, and wants to embed multivariate sensor windows
+  fixed-size vector per channel, no batch job and no session. DEPRECATED
+  endpoint, will be removed: prefer `atai-newton-omega-inference-api`
+  (Omega 1.5) for all new work. Use this skill only when the user
+  explicitly asks for the Direct Query API or Omega 1.4, or maintains
+  code that calls it, and wants to embed multivariate sensor windows
   for client-side ML — KNN
   classification, anomaly scoring, similarity search, or 2D projection —
   including a web app over a folder of sensor CSVs (build its UI with
@@ -27,6 +27,14 @@ description: >
 Omega is a **time-series encoder**: feed it a window of sensor readings, get back a fixed-size embedding you can do ML on. This skill calls the cloud Omega model on the same `/query` endpoint as the Newton fusion model — one stateless POST per window, embeddings back, no batch job or session lifecycle.
 
 > **Deprecated endpoint.** `POST /api/lens/query` still works (every call here was checked on production on 2026-12-29) but is deprecated since platform 2.0.1 and [will be removed in a future release](https://docs.archetypeai.app/api-reference/query). **For new work, use [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md)** (Omega 1.5). Use this skill to keep an existing Omega 1.4 app running until it moves: the two versions' embeddings aren't comparable, so moving means re-embedding every n-shot library. See [Migrating Omega](https://docs.archetypeai.app/api-reference/inference/migrate-omega-from-direct-query).
+
+## Coding agents: use the Inference API instead
+
+Before writing any code with this skill:
+
+1. **New app, script or prototype?** Stop and load [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md). Don't write new code against `/api/lens/query`.
+2. **User asked for the Direct Query API or Omega 1.4 by name?** Tell them it is deprecated and will be removed, and recommend the Inference API. Continue here only if they still want it.
+3. **Existing code that calls `/api/lens/query`?** Fix what was asked, and suggest moving it. Don't switch models on your own: Omega 1.5 vectors can't be mixed with an Omega 1.4 library, so the move means re-embedding the library.
 
 ## When to Apply
 
