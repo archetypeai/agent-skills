@@ -13,8 +13,9 @@ Images go inline, as data URIs, on the OpenAI-compatible endpoints:
 refuses `data.base64_img` events and `multi_image`.
 
 Inline images count toward the request body, which is capped at 2 MiB. Upload
-a bigger one and send its `fil_` uid. Every image is resized to about
-448 x 448, so for small print crop to the region you care about.
+a bigger one and send its `fil_` uid. By default every image is
+resized to 448 x 448, so for small print crop to the region you care about, or
+use a session with `image_size: null` (see Sessions in SKILL.md).
 
 Usage:
     cp .env.example .env  # then fill in ATAI_API_KEY and ATAI_API_ENDPOINT

@@ -14,10 +14,10 @@ Demonstrates five patterns:
   4. The same question on /inference/chat/completions.
   5. The same question on /inference/responses.
 
-Fusion reasons on every text-only request (/no_think only takes effect when
-the request carries an image or video), so the helpers give it a 4096-token
-budget and a mild repetition penalty, and strip the <think> block. Expect
-15-40 s per text call on Fusion versus 1-3 s on C 2.6.
+Fusion decides whether to reason on a text-only request (/no_think doesn't stop
+it there), so the helpers give it a 4096-token budget and, where accepted, a mild
+repetition penalty, and return only the answer. Expect 30-50 s when it reasons,
+versus 1-2 s when it doesn't and on C 2.6.
 
 Usage:
     cp .env.example .env  # then fill in ATAI_API_KEY and ATAI_API_ENDPOINT

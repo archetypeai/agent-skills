@@ -2,8 +2,8 @@
 Video examples on the Inference API: Newton-C 2.6 (default) or Newton-Fusion 1.0.
 
 Video goes in as an encoded clip (.mp4), inline. The model's video reader
-samples up to 16 frames at about 448 x 448. That budget is fixed: `max_frames` in
-the request is refused, and a session cannot change it either. Three ways in:
+samples 16 frames at 448 x 448 by default. `max_frames` in the request is refused;
+a session with `num_frames` reads up to 128 (see Sessions in SKILL.md). Three ways in:
 
   1. /inference/query — the clip inline: `file_ids: ["base64:<mp4 bytes>"]`,
      here with a worker-assembly PASS/FAIL inspection prompt.
@@ -14,8 +14,6 @@ Inline clips count toward the request body, which is capped at 2 MiB: keep the
 clip under about 1.4 MB. Upload a bigger one and send its `fil_` uid, or
 shrink it:
     ffmpeg -i in.mp4 -vf "scale=-2:448,fps=4" -c:v libx264 -crf 28 -an small.mp4
-For more than 16 frames, use the Direct Query API skill
-(atai-newton-fusion-model).
 
 No frame lists: `data.base64_img` events, `multi_image`, and
 `query_metadata` are refused. If you have frames, mux them into an .mp4 first

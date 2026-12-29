@@ -216,6 +216,16 @@ class TestChatAndResponses(_Base):
         self.assertEqual(body["input"], [{"role": "user", "content": parts}])
         self.assertEqual(body["max_output_tokens"], 300)
 
+    def test_penalty_on_chat_but_not_responses(self):
+        client = self.hermetic_client()
+        store = self.capture(CHAT_REPLY)
+        _common.chat(client, [{"type": "text", "text": "hi"}], model=_common.FUSION)
+        self.assertEqual(store["json"]["repetition_penalty"], 1.1)
+        store = self.capture(RESPONSES_REPLY)
+        _common.respond(client, [{"type": "input_text", "text": "hi"}], model=_common.FUSION)
+        self.assertNotIn("repetition_penalty", store["json"])
+        self.assertGreaterEqual(store["json"]["max_output_tokens"], 4096)
+
 
 class TestSplitThinking(unittest.TestCase):
     def test_no_block(self):
@@ -246,6 +256,17 @@ class TestExtractText(unittest.TestCase):
 
     def test_responses_shape(self):
         self.assertEqual(_common.extract_text(RESPONSES_REPLY), "ok")
+
+    def test_reasoning_is_left_out(self):
+        thinking = {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "hmm"}]}
+        self.assertEqual(_common.extract_text({"output": [thinking, *RESPONSES_REPLY["output"]]}), "ok")
+        self.assertEqual(_common.extract_text({"choices": [{"message": {"content": "ok", "reasoning": "hmm"}}]}), "ok")
+
+    def test_reasoning_without_an_answer_raises(self):
+        thinking = {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "hmm"}]}
+        for payload in ({"output": [thinking]}, {"choices": [{"message": {"content": None, "reasoning": "hmm"}}]}):
+            with self.assertRaises(RuntimeError):
+                _common.extract_text(payload)
 
     def test_empty_payload(self):
         self.assertEqual(_common.extract_text({}), "")

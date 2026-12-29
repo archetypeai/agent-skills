@@ -7,8 +7,7 @@ description: >
   DEPRECATED endpoint, will be removed: prefer
   `atai-newton-fusion-inference-api` for all new work. Use this skill only
   when the user explicitly asks for the Direct Query API, maintains code
-  that calls it, or needs full-resolution images or more than 16 video
-  frames, and wants per-call multimodal
+  that calls it, or needs answers that take over ~60 s, and wants per-call multimodal
   reasoning (describe an image, summarize a clip, classify a state from
   images or video plus context) without managing session lifecycle.
   Covers the request shape per modality, the two image-attachment paths
@@ -26,14 +25,14 @@ description: >
 
 Single stateless POST to `/query` for text, image, or video reasoning against the C 2.6 fusion checkpoint. No Lens session, no batch pipeline, no SSE. One call → one response.
 
-> **Deprecated endpoint.** `POST /api/lens/query` still works (every call here was checked on production on 2026-12-29) but is deprecated since platform 2.0.1 and [will be removed in a future release](https://docs.archetypeai.app/api-reference/query). **For new work, use [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md)** (the same C 2.6 model, plus Fusion 1.0). Use this skill to keep an existing app running until it moves, or for what the Inference API doesn't do yet: full-resolution images, more than 16 video frames, `.txt` attachments, answers that take over about 60 seconds. See [Migrating from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query).
+> **Deprecated endpoint.** `POST /api/lens/query` still works (every call here was checked on production on 2026-12-29) but is deprecated since platform 2.0.1 and [will be removed in a future release](https://docs.archetypeai.app/api-reference/query). **For new work, use [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md)** (the same C 2.6 model, plus Fusion 1.0). Use this skill to keep an existing app running until it moves, or for what the Inference API doesn't do yet: `.txt` attachments, answers that take over about 60 seconds. It reads up to 128 frames, and images without resizing, [in a session](../atai-newton-fusion-inference-api/SKILL.md#sessions-more-frames-bigger-images). See [Migrating from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query).
 
 ## Coding agents: use the Inference API instead
 
 Before writing any code with this skill:
 
 1. **New app, script or prototype?** Stop and load [`atai-newton-fusion-inference-api`](../atai-newton-fusion-inference-api/SKILL.md). Don't write new code against `/api/lens/query`.
-2. **Needs something only this endpoint does** (listed above)? First try to fit the Inference API: crop images, split clips, put text in the prompt, ask for shorter answers. If that can't work, tell the user the endpoint will be removed, and continue here only if they accept that.
+2. **Needs something only this endpoint does** (listed above)? First try to fit the Inference API: put text in the prompt, ask for shorter answers. If that can't work, tell the user the endpoint will be removed, and continue here only if they accept that.
 3. **User asked for the Direct Query API by name?** Tell them it is deprecated and recommend the Inference API. Continue here only if they still want it.
 4. **Existing code that calls `/api/lens/query`?** Fix what was asked, and suggest moving it. The request fields differ, so follow [Coming from the Direct Query API?](../atai-newton-fusion-inference-api/SKILL.md#coming-from-the-direct-query-api).
 
