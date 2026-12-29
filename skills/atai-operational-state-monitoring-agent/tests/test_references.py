@@ -1,7 +1,7 @@
 """Network-free unit tests for the OSM agent reference script.
 
-Mocks the HTTP helper at the request boundary, so these run with NO credentials and
-NO network. They lock in the verified invariants:
+Fakes the platform under the real client (fake_platform.py), so these run with NO credentials
+and NO network. They lock in the verified invariants:
   * Every surface lives under one /api prefix: any /api or /vX.Y suffix on
     ATAI_API_ENDPOINT is stripped before appending /api. Both ATAI_API_KEY and
     ATAI_API_ENDPOINT are required — no default endpoint.
@@ -15,7 +15,7 @@ NO network. They lock in the verified invariants:
     sidecar lines up row for row.
 
 Run:
-    python -m unittest discover -s skills/atai-operational-state-monitoring-agent/tests
+    python -m pytest skills/atai-operational-state-monitoring-agent/tests
     # or, from this directory:
     python test_references.py
 """
@@ -38,6 +38,7 @@ REF = Path(__file__).resolve().parent.parent / "references"
 sys.path.insert(0, str(REF))
 
 import run_osm_agent  # noqa: E402
+from fake_platform import atai_api, platform  # noqa: E402
 
 SAMPLE = REF / "sample_data"
 STATES = {"drilling", "reaming", "off_bottom", "in_slips", "trip_in_slips", "shut_in"}
@@ -47,13 +48,13 @@ ENV = {"ATAI_API_KEY": "sk_test", "ATAI_API_ENDPOINT": "https://x.test"}
 
 
 class FakeAPI:
-    """Stands in for atai_http.request, routing by method and path prefix and recording calls."""
+    """Answers by method and path prefix, and records the calls (see fake_platform)."""
 
     def __init__(self, routes):
         self.calls = []
         self.routes = routes
 
-    def __call__(self, method, url, body=None, idempotent=None):
+    def __call__(self, method, url, body=None):
         path = url.split("/api", 1)[1]
         self.calls.append((method, path, body))
         for (m, prefix), value in self.routes.items():
@@ -70,7 +71,7 @@ class TestEndpointResolution(unittest.TestCase):
                          self.ROOT + "/v0.5/", self.ROOT + "/api",
                          self.ROOT + "/api/"):
             with mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": endpoint}):
-                self.assertEqual(run_osm_agent.agents(), self.ROOT + "/api/agents")
+                self.assertEqual(atai_api.api(), self.ROOT + "/api")
 
     def test_endpoint_and_key_required(self):
         for env in ({"ATAI_API_KEY": "k"}, {"ATAI_API_ENDPOINT": self.ROOT}):
@@ -79,9 +80,9 @@ class TestEndpointResolution(unittest.TestCase):
 
     def test_result_ref_resolves_against_the_root(self):
         """A session result's ref already carries /api."""
-        with mock.patch.dict(os.environ, ENV):
-            self.assertEqual(run_osm_agent.result_url("/api/files/fil_1/content"),
-                             "https://x.test/api/files/fil_1/content")
+        with platform(lambda *a: b"x", ENV["ATAI_API_ENDPOINT"]) as sent:
+            self.assertEqual(run_osm_agent.read_result("/api/files/fil_1/content"), b"x")
+        self.assertEqual([u for _, u, _ in sent], ["https://x.test/api/files/fil_1/content"])
 
 
 class TestLifecycle(unittest.TestCase):
@@ -92,15 +93,13 @@ class TestLifecycle(unittest.TestCase):
 
     def api(self, routes):
         fake = FakeAPI(routes)
-        patcher = mock.patch.object(run_osm_agent, "request", fake)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(platform(fake, ENV["ATAI_API_ENDPOINT"]))
         return fake
 
     def test_no_bundle_or_instance_calls(self):
         """Bundles and agent instances are being removed from the platform."""
         src = (REF / "run_osm_agent.py").read_text()
-        for gone in ("/bundles", "/instances", "/logs", "archetypeai"):
+        for gone in ("/bundles", "/instances", "/logs", ".bundles", ".instances"):
             self.assertNotIn(gone, src)
 
     def test_demo_blueprint_is_resolved_by_key(self):
@@ -124,8 +123,8 @@ class TestLifecycle(unittest.TestCase):
         api = self.api({("GET", "/agents/blueprints?"): {"data": [
             {"id": "blp_old", "blueprint_key": run_osm_agent.COPY_KEY}]}})
         self.assertEqual(run_osm_agent.demo_copy("prj_1")["id"], "blp_old")
-        self.assertEqual(api.calls, [("GET", "/agents/blueprints?project_id=prj_1"
-                                             f"&key={run_osm_agent.COPY_KEY}", None)])
+        self.assertEqual(api.calls, [("GET", "/agents/blueprints?limit=1000"
+                                             f"&key={run_osm_agent.COPY_KEY}&project_id=prj_1", None)])
 
     def test_project_is_reused_by_name(self):
         self.api({("GET", "/projects"): {"data": [{"id": "prj_x", "name": "other"},
@@ -230,7 +229,7 @@ class TestOutputCompleteness(unittest.TestCase):
 
         api = FakeAPI({("GET", "/agents/sessions/ses_1/results"):
                        {"data": [{"data": {"filename": "o.csv", "ref": "/api/files/fil_1/content"}}]}})
-        with mock.patch.dict(os.environ, ENV), mock.patch.object(run_osm_agent, "request", api), \
+        with platform(api, ENV["ATAI_API_ENDPOINT"]), \
                 mock.patch.object(run_osm_agent, "fetch", fetch), \
                 mock.patch.object(run_osm_agent.time, "sleep"), mock.patch("builtins.print"):
             self.assertTrue(run_osm_agent.download_results("ses_1", self.output, self.input))

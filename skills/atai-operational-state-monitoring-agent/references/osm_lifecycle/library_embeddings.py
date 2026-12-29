@@ -14,11 +14,12 @@ running each library file (one per state) through the same encoder, on the same 
 embedding, 768 values per channel.
 
 A package runs a blueprint exactly as promoted and can't turn an output on, so this first
-makes a blueprint that has it on: a 1-trial optimization at the promoted trial's own point
-(window, step, k, metric, weights), on the same library and search-validation files, with
-`output_embeddings: true` pinned, then promoted. Its kNN is refitted, but the embeddings
-depend only on the encoder and the windowing, so they are the promoted model's. Then a
-package of it, one batch deployment, and a session per library file.
+makes a blueprint that has it on, created from the promoted one's document with
+`output_embeddings: true`: the same fitted kNN. The free trial can't create blueprints:
+there it is a 1-trial optimization at the promoted trial's own point (window, step, k,
+metric, weights), on the same library and search-validation files, promoted. Its kNN is
+refitted, but the embeddings depend only on the encoder and the windowing, so they are the
+same. Then a package of it, one batch deployment, and a session per library file.
 
 --serving gets the same embeddings from a serving agent instead, one window per /query, cut
 here as the platform cuts them: from each file's row 0 at the blueprint's step, leaving out
@@ -57,9 +58,9 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready, lifecycle_url,  # noqa: E402
-                       list_trials, load_dotenv, open_session, package_ready, ready_package, request, root,
-                       same_deployment, trial_setting, upload_all, wait, wait_for)
+from atai_api import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready,  # noqa: E402
+                      derive_blueprint, get, list_trials, load_dotenv, open_session, package_ready, patient, query,
+                      ready_package, results, root, same_deployment, trial_setting, upload_all, wait, wait_for)
 from common import cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import END_SLACK_MS, OUTPUT_WAIT_S, fetch, time_range, to_ms  # noqa: E402
 from optimize import pinned_values, search_space  # noqa: E402
@@ -95,9 +96,8 @@ def start_serving(args, emb, sp):
 
 def session_blueprints(session_id):
     """The blueprint ids a session runs: its deployment's package's."""
-    dpl = request("GET", lifecycle_url("sessions", session_id))["deployment_id"]
-    pkg = request("GET", lifecycle_url("deployments", dpl))["package_id"]
-    return request("GET", lifecycle_url("packages", pkg)).get("blueprint_ids", [])
+    pkg = get("deployments", get("sessions", session_id)["deployment_id"])["package_id"]
+    return [b["blueprint_id"] for b in get("packages", pkg).get("blueprints", [])]
 
 
 def run_serving(args, files, session, window, step, channels):
@@ -105,9 +105,8 @@ def run_serving(args, files, session, window, step, channels):
     out_dir = os.path.join(args.out, "library_embeddings")
     os.makedirs(out_dir, exist_ok=True)
 
-    def query(chunk):
-        rec = request("POST", lifecycle_url("sessions", session) + "/query", query_body(chunk, args.model),
-                      idempotent=True)["response"]["data"][0]
+    def embed(chunk):
+        rec = query(session, query_body(chunk, args.model))["response"]["data"][0]
         if missing := [c for c in channels if f"embedding_{c}" not in rec]:
             sys.exit(f"the session's answer has no embedding_{missing[0]}: its blueprint needs output_embeddings: true")
         return rec
@@ -121,7 +120,7 @@ def run_serving(args, files, session, window, step, channels):
                 rows = list(csv.DictReader(fh))
             X = np.array([[float(r[c]) for c in channels] for r in rows], dtype=np.float32)
             first = firsts(len(rows), window, step, f.get("pieces"))
-            recs = list(pool.map(query, [X[i:i + window] for i in first]))
+            recs = list(pool.map(embed, [X[i:i + window] for i in first]))
             with open(dst + ".part", "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(["start_timestamp", "finish_timestamp", "invalid", *[f"embedding_{c}" for c in channels]])
@@ -135,30 +134,36 @@ def run_serving(args, files, session, window, step, channels):
 
 
 def embeddings_blueprint(args, manifest, test, state, save):
-    """{id, key} of a blueprint at the promoted trial's point with output_embeddings on: a
-    1-trial optimization in the project, then promoted. Resumable through `state`."""
+    """{id, key} of the promoted blueprint with output_embeddings on, created from its document;
+    where that is refused (the free trial), a 1-trial optimization at its trial's point, then
+    promoted. Resumable through `state`."""
     if state.get("embeddings_blueprint"):
         return state["embeddings_blueprint"]
     if not state.get("embeddings_optimization"):
+        src = test["blueprint"]
+        if bp := derive_blueprint(src["id"], {"output_embeddings": True}, f"{src['key']}-emb", f"{args.name} embeddings", log):
+            state.update({"endpoint": root(), "embeddings_blueprint": bp})
+            save()
+            return bp
         opt, tid = test["model"]["optimization"], test["model"]["trial"]
         w, st, k, metric, weights = trial_setting(next(t for t in list_trials(opt) if t["id"] == tid))
         base = json.load(open(os.path.join(args.out, "project_state.json")))["base"]
-        bp = request("GET", f"{agents()}/blueprints/{base['id']}")
+        bp = patient(agents().blueprints.get, base["id"])
         search = set(manifest.get("search_validation") or [f["recording"] for f in manifest["validation"]["files"]])
         library = role_paths(args.roles, manifest, "library")
         validation = role_paths(args.roles, manifest, "validation", search)
         ids = upload_all(library + validation, args.roles, cache_path(args.out), prefix=args.name, log=log)
         training = [example(os.path.basename(p)[:-4], ids[p], os.path.basename(p).split("__")[0]) for p in library]
-        o = request("POST", f"{agents()}/optimizations", body={
-            "name": f"{args.name} embeddings {stamp()}", "blueprint_id": bp["id"], "objective": "macro_f1",
-            "search_space": search_space([w], [st], [k], [metric], [weights]), "budget": {"max_trials": 1},
-            "training_examples": training,
-            "validation_examples": [example(os.path.basename(p)[:-4], ids[p]) for p in validation],
-            "overrides": pinned_values(bp, training, manifest, {"output_embeddings": True})})
+        o = patient(
+            agents().optimizations.create, bp["id"], "macro_f1", name=f"{args.name} embeddings {stamp()}",
+            search_space=search_space([w], [st], [k], [metric], [weights]), max_trials=1,
+            training_examples=training,
+            validation_examples=[example(os.path.basename(p)[:-4], ids[p]) for p in validation],
+            overrides=pinned_values(bp, training, manifest, {"output_embeddings": True}))
         state.update({"endpoint": root(), "embeddings_optimization": o["id"]})
         save()
         log(f"optimization {o['id']}: 1 trial at {tid}'s point (w {w}, step {st}, k {k}, {metric}, {weights}), embeddings on")
-    opt = wait(f"{agents()}/optimizations/{state['embeddings_optimization']}", state["embeddings_optimization"],
+    opt = wait(agents().optimizations.get, state["embeddings_optimization"],
                every_s=30, log=log)
     trial = next((t for t in list_trials(opt["id"]) if t["status"] == "completed"), None)
     if opt["status"] != "completed" or not trial:
@@ -172,7 +177,7 @@ def embeddings_blueprint(args, manifest, test, state, save):
 def outputs(session):
     """The session's output rows, header first, from every result file it wrote."""
     rows, header = [], None
-    for item in request("GET", lifecycle_url("sessions", session) + "/results").get("data") or []:
+    for item in results(session):
         body = list(csv.reader(fetch(item["data"]["ref"]).splitlines()))
         if body:
             header = header or body[0]
@@ -202,7 +207,7 @@ def run_all(args, files, state, save, ensure_deployment):
         for s in sorted(pending):
             aid = state["runs"][s]
             if s not in deadline:
-                status = request("GET", lifecycle_url("sessions", aid))["status"]
+                status = get("sessions", aid)["status"]
                 if status not in TERMINAL:
                     continue
                 if status != "completed":
@@ -341,7 +346,7 @@ def main(argv=None):
     test = json.load(open(ts_path))
     key = test["blueprint"]["key"]
     # by id: a key registered in a project resolves only with ?project_id=
-    values = request("GET", f"{agents()}/blueprints/{test['blueprint']['id']}")["document"]["values"]
+    values = patient(agents().blueprints.get, test["blueprint"]["id"])["document"]["values"]
     meta = {"blueprint": key, "window_size": values["window_size"], "step_size": values["step_size"],
             "route": "through a serving session" if args.serving else "in batch"}
     # library_embeddings.json outlives a moved or deleted library_state.json

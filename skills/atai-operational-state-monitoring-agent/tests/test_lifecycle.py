@@ -1,7 +1,7 @@
 """Network-free unit tests for Path 2 (references/osm_lifecycle/).
 
-Mocks urllib at the request boundary, so these run with NO credentials and NO
-network. They lock in the invariants verified on the dev deployment (2026-09-30):
+Fakes the platform under the real client (fake_platform.py), so these run with NO credentials and
+NO network. They lock in the invariants verified on the dev deployment (2026-09-30):
   * The search space: window / step are `value` parameters, k / metric / weights
     are `fitting` parameters, every spec categorical; max_trials defaults to the
     product's size up to 12 points (a grid), else 12 (a random search);
@@ -12,7 +12,8 @@ network. They lock in the invariants verified on the dev deployment (2026-09-30)
     skips invalid windows, and counts an absent state as F1 = 0.
   * Timestamps parse from epoch seconds, epoch ms and ISO 8601; output rows are
     matched to delivery files by time range.
-  * Uploads retry through a DNS failure; POSTs never retry once delivered.
+  * Outages are waited out past the client's own attempts; a create that may have been applied
+    is sent once.
   * The endpoint loses any /vX.Y suffix before /agents.
   * Serving (dev, 2026-10-16): the served copy swaps only the connectors, a query holds
     one list per channel, consecutive windows group up to --windows-per-query, and
@@ -22,30 +23,29 @@ network. They lock in the invariants verified on the dev deployment (2026-09-30)
   * The library view's discriminant axes find states that differ along weak directions.
 
 Run:
-    python -m unittest discover -s skills/atai-operational-state-monitoring-agent/tests
+    python -m pytest skills/atai-operational-state-monitoring-agent/tests
 """
 from __future__ import annotations
 
 import csv
-import io
 import json
 import os
-import socket
 import sys
 import tempfile
 import unittest
-import urllib.error
 from pathlib import Path
 from unittest import mock
+
+import requests
 
 LIFE = Path(__file__).resolve().parent.parent / "references" / "osm_lifecycle"
 sys.path.insert(0, str(LIFE))
 
-import atai_http  # noqa: E402
 import cleanup  # noqa: E402
 import deliver  # noqa: E402
 import optimize  # noqa: E402
 import promote_and_test  # noqa: E402
+from fake_platform import Refused, atai_api, platform  # noqa: E402
 
 try:
     import pandas as pd  # noqa: E402
@@ -74,12 +74,12 @@ class TestNewerBlueprint(unittest.TestCase):
     def test_trial_setting_reads_both_formats(self):
         newer = {"trial_values": {"values": {"window_size": 512, "step_size": 512, "k_neighbors": 5,
                                              "metric": "cosine", "weights": "uniform"}, "models": {}}}
-        self.assertEqual(atai_http.trial_setting(trial("a", 0.8)), atai_http.trial_setting(newer))
+        self.assertEqual(atai_api.trial_setting(trial("a", 0.8)), atai_api.trial_setting(newer))
 
     def test_states_sent_only_when_the_blueprint_asks(self):
         training = [{"ground_truth": {"state": {"from": {"constant": s}}}} for s in ("drain", "fill", "spin", "wash")]
-        self.assertEqual(atai_http.states_override({"document": {"values": {"k_neighbors": 5}}}, training), {})
-        self.assertEqual(atai_http.states_override({"document": {"values": {"states": "${required}"}}}, training),
+        self.assertEqual(atai_api.states_override({"document": {"values": {"k_neighbors": 5}}}, training), {})
+        self.assertEqual(atai_api.states_override({"document": {"values": {"states": "${required}"}}}, training),
                          {"overrides": {"values": {"states": ["drain", "fill", "spin", "wash"]}}})
 
 class TestSearchSpace(unittest.TestCase):
@@ -176,11 +176,11 @@ class TestTimestamps(unittest.TestCase):
     def test_run_is_completed_only_once_its_outputs_are(self):
         calls = {"status": 0, "results": 0}
 
-        def request(method, url, **kw):
+        def get(kind, obj_id):
             calls["status"] += 1
             return {"status": "completed"}
 
-        def list_all(url):
+        def results(session_id):
             calls["results"] += 1
             return [{"data": {"filename": "out", "ref": "/api/files/fil_x/content"}}]
 
@@ -190,8 +190,7 @@ class TestTimestamps(unittest.TestCase):
         state = {"runs": [{"session": "ses_x", "files": ["b.csv"]}],
                  "files": {"b.csv": {"first_ms": 100_001, "last_ms": 300_000}}}
         with tempfile.TemporaryDirectory() as out, \
-                mock.patch.multiple(deliver, request=request, list_all=list_all, fetch=fetch,
-                                    lifecycle_url=lambda kind, obj="": f"x/{kind}/{obj}"), \
+                mock.patch.multiple(deliver, get=get, results=results, fetch=fetch), \
                 mock.patch.object(deliver.time, "sleep"), mock.patch.object(deliver, "log"):
             os.makedirs(os.path.join(out, "delivery"))
             deliver.collect(mock.Mock(out=out), state, os.path.join(out, "delivery", "runs.json"))
@@ -206,8 +205,7 @@ class TestTimestamps(unittest.TestCase):
         items = [item("done", "complete"), item("writing", "partial"), item("old", None)]
         body = "finish_timestamp,predicted_state\n150.0,y\n"
         fetched = []
-        with mock.patch.multiple(deliver, list_all=lambda url: items,
-                                 lifecycle_url=lambda kind, obj="": f"x/{kind}/{obj}",
+        with mock.patch.multiple(deliver, results=lambda session_id: items,
                                  fetch=lambda ref: fetched.append(ref) or body):
             per_file, _, _ = deliver.download([{"session": "ses_x"}], [(100_000, 200_000, "b.csv")])
         self.assertEqual(fetched, ["done", "old"])     # a platform reporting no status is read as before
@@ -288,7 +286,7 @@ class TestHttp(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://x.test/v0.5/"})
         self.env.start()
-        self.sleep = mock.patch.object(atai_http.time, "sleep")
+        self.sleep = mock.patch.object(atai_api.time, "sleep")
         self.sleep.start()
 
     def tearDown(self):
@@ -299,48 +297,20 @@ class TestHttp(unittest.TestCase):
         for endpoint in ("https://x.test", "https://x.test/", "https://x.test/v0.5",
                          "https://x.test/v0.5/", "https://x.test/api", "https://x.test/api/"):
             with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": endpoint}):
-                self.assertEqual(atai_http.agents(), "https://x.test/api/agents")
-                self.assertEqual(atai_http.files_url(), "https://x.test/api/files")
+                self.assertEqual(atai_api.api(), "https://x.test/api")
 
     def test_deployment_ignores_the_host_generation(self):
         same = ["https://api.u1.archetypeai.app", "https://platform.u1.archetypeai.app/api",
                 "https://api.u1.archetypeai.app/v0.5"]
-        self.assertEqual({atai_http.deployment(e) for e in same}, {"u1.archetypeai.app"})
-        self.assertNotEqual(atai_http.deployment("https://platform.stage.u1.archetypeai.app"),
-                            atai_http.deployment("https://platform.u1.archetypeai.app"))
+        self.assertEqual({atai_api.deployment(e) for e in same}, {"u1.archetypeai.app"})
+        self.assertNotEqual(atai_api.deployment("https://platform.stage.u1.archetypeai.app"),
+                            atai_api.deployment("https://platform.u1.archetypeai.app"))
 
     def test_same_deployment(self):
         with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": "https://platform.u1.archetypeai.app/api"}):
-            self.assertTrue(atai_http.same_deployment({"endpoint": "https://api.u1.archetypeai.app"}))
-            self.assertFalse(atai_http.same_deployment({"endpoint": "https://api.dev.u1.archetypeai.app"}))
-            self.assertTrue(atai_http.same_deployment({}))       # saved before endpoints were recorded
-
-    def test_upload_retries_through_dns_failure(self):
-        ok = mock.MagicMock()
-        ok.__enter__.return_value.read.return_value = json.dumps({"file_id": "f.csv"}).encode()
-        dns = urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided"))
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
-            f.write("timestamp,a\n1,2\n")
-        try:
-            with mock.patch.object(atai_http.urllib.request, "urlopen", side_effect=[dns, dns, ok]) as op:
-                self.assertEqual(atai_http.upload_file(f.name)["file_id"], "f.csv")
-            self.assertEqual(op.call_count, 3)
-        finally:
-            os.unlink(f.name)
-
-    def test_post_not_retried_after_delivery(self):
-        timeout = urllib.error.URLError(TimeoutError("read timed out"))
-        with mock.patch.object(atai_http.urllib.request, "urlopen", side_effect=[timeout]) as op:
-            with self.assertRaises(urllib.error.URLError):
-                atai_http.request("POST", "https://x.test/agents/optimizations", {"a": 1})
-        self.assertEqual(op.call_count, 1)
-
-    def test_get_retries_gateway_errors(self):
-        bad = urllib.error.HTTPError("u", 503, "busy", {}, io.BytesIO(b""))
-        ok = mock.MagicMock()
-        ok.__enter__.return_value.read.return_value = b'{"status": "completed"}'
-        with mock.patch.object(atai_http.urllib.request, "urlopen", side_effect=[bad, ok]):
-            self.assertEqual(atai_http.request("GET", "https://x.test/agents/evals/e")["status"], "completed")
+            self.assertTrue(atai_api.same_deployment({"endpoint": "https://api.u1.archetypeai.app"}))
+            self.assertFalse(atai_api.same_deployment({"endpoint": "https://api.dev.u1.archetypeai.app"}))
+            self.assertTrue(atai_api.same_deployment({}))       # saved before endpoints were recorded
 
     def test_check_auth_fails_fast_and_blames_an_exported_key(self):
         # a key for another deployment, exported in the shell, beats .env; a rejected large
@@ -348,17 +318,18 @@ class TestHttp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             env = os.path.join(d, ".env")
             open(env, "w").write("ATAI_API_KEY=sk_from_dotenv\nATAI_API_ENDPOINT=https://x.test\n")
-            denied = urllib.error.HTTPError("u", 401, "no", {}, io.BytesIO(b""))
-            with mock.patch.dict(os.environ, {"ATAI_API_KEY": "sk_from_shell"}, clear=False):
+
+            def denied(method, url, body):
+                raise Refused(401)
+            with platform(denied), mock.patch.dict(os.environ, {"ATAI_API_KEY": "sk_from_shell"}, clear=False):
                 os.environ.pop("ATAI_API_ENDPOINT", None)
-                atai_http.SOURCE.clear()
-                atai_http.load_dotenv(env)
+                atai_api.SOURCE.clear()
+                atai_api.load_dotenv(env)
                 self.assertEqual(os.environ["ATAI_API_KEY"], "sk_from_shell")         # the shell wins
-                self.assertEqual(atai_http.SOURCE["ATAI_API_KEY"], "shell")
+                self.assertEqual(atai_api.SOURCE["ATAI_API_KEY"], "shell")
                 self.assertEqual(os.environ["ATAI_API_ENDPOINT"], "https://x.test")   # filled from .env
-                with mock.patch.object(atai_http.urllib.request, "urlopen", side_effect=denied):
-                    with self.assertRaises(SystemExit) as cm:
-                        atai_http.check_auth(log=lambda m: None)
+                with self.assertRaises(SystemExit) as cm:
+                    atai_api.check_auth(log=lambda m: None)
                 self.assertIn("unset ATAI_API_KEY", str(cm.exception))
 
     def test_an_empty_exported_variable_does_not_hide_dotenv(self):
@@ -366,30 +337,30 @@ class TestHttp(unittest.TestCase):
             env = os.path.join(d, ".env")
             open(env, "w").write("ATAI_API_KEY=sk_x\nATAI_API_ENDPOINT=https://from-dotenv.test\n")
             with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": "", "ATAI_API_KEY": ""}, clear=False):
-                atai_http.SOURCE.clear()
-                atai_http.load_dotenv(env)
+                atai_api.SOURCE.clear()
+                atai_api.load_dotenv(env)
                 self.assertEqual(os.environ["ATAI_API_ENDPOINT"], "https://from-dotenv.test")
-                self.assertEqual(atai_http.SOURCE["ATAI_API_ENDPOINT"], env)
+                self.assertEqual(atai_api.SOURCE["ATAI_API_ENDPOINT"], env)
 
     def test_dotenv_is_found_upwards_and_the_nearest_wins(self):
         with tempfile.TemporaryDirectory() as root:
             deep = os.path.join(root, "skills", "x", "references", "osm_lifecycle")
             os.makedirs(deep)
             open(os.path.join(root, ".env"), "w").write("ATAI_API_ENDPOINT=https://root.test\n")
-            self.assertEqual(atai_http.find_dotenv(deep), os.path.join(root, ".env"))   # the repo root's
+            self.assertEqual(atai_api.find_dotenv(deep), os.path.join(root, ".env"))   # the repo root's
             open(os.path.join(root, "skills", ".env"), "w").write("ATAI_API_ENDPOINT=https://near.test\n")
-            self.assertEqual(atai_http.find_dotenv(deep), os.path.join(root, "skills", ".env"))  # nearer wins
+            self.assertEqual(atai_api.find_dotenv(deep), os.path.join(root, "skills", ".env"))  # nearer wins
             cwd = os.getcwd()
             try:
                 os.chdir(deep)
-                self.assertEqual(os.path.realpath(atai_http.find_dotenv()),         # from the folder you run in
+                self.assertEqual(os.path.realpath(atai_api.find_dotenv()),         # from the folder you run in
                                  os.path.realpath(os.path.join(root, "skills", ".env")))
             finally:
                 os.chdir(cwd)
 
     def test_report_f1(self):
         rep = {"targets": {"state": {"class_names": ["drain", "wash"], "confusion_matrix": [[3, 1], [0, 6]]}}}
-        f1, n = atai_http.report_f1(rep)
+        f1, n = atai_api.report_f1(rep)
         self.assertEqual(n, 10)
         self.assertAlmostEqual(f1["drain"], 6 / 7)
 
@@ -420,8 +391,7 @@ class Promote(unittest.TestCase):
             if method == "GET":
                 return {"id": "blp_0", "blueprint_key": url.rsplit("/", 1)[1]}
             return {"id": "blp_1", "blueprint_key": body.get("blueprint_key", "osm-sample-base-otr_abc123")}
-        with mock.patch.object(promote_and_test, "request", fake), \
-                mock.patch.object(promote_and_test, "agents", lambda: "https://x/api/agents"), \
+        with platform(fake), \
                 mock.patch.object(promote_and_test, "trial_setting", lambda t: (512, 512, 5, "cosine", "uniform")), \
                 mock.patch.object(promote_and_test, "log", lambda *a: None):
             return promote_and_test.promote("opt_1", trial or {"id": "otr_abc123"}, "osm-sample", key), calls
@@ -441,72 +411,140 @@ class Promote(unittest.TestCase):
         self.assertEqual([m for m, _ in calls], ["GET"])
         self.assertEqual(bp["blueprint_key"], "blp_9")      # the fake echoes the last path segment: looked up by id
 
-class QueryRetry(unittest.TestCase):
-    """A serving query is retried after a timeout; any other POST is not (it could duplicate)."""
+class DeriveBlueprint(unittest.TestCase):
+    """A value the fit doesn't read is changed on a new blueprint, made from the promoted document."""
+    SOURCE = {"id": "blp_p", "blueprint_key": "k", "project_id": "prj_1", "document": {
+        "blueprint_id": "blp_p", "name": "p", "values": {"window_size": 4, "output_embeddings": False},
+        "models": {"head": "aar_1"}, "nodes": {}}}
 
-    def run_request(self, **kw):
+    def derive(self, existing=None, refuse=None):
+        posted = []
+
+        def fake(method, url, body=None):
+            if method == "POST":
+                posted.append((url, body))
+                if refuse:
+                    raise refuse
+                return {"id": "blp_new"}
+            if "?" in url:
+                return {"data": [{"id": "blp_old", "blueprint_key": "k-emb"}] if existing else []}
+            return existing if url.endswith("/blp_old") else self.SOURCE
+        with platform(fake):
+            return atai_api.derive_blueprint("blp_p", {"output_embeddings": True}, "k-emb", "n", lambda m: None), posted
+
+    def made(self, model="aar_1"):
+        return {"id": "blp_old", "document": {"models": {"head": model}, "values": {"window_size": 4, "output_embeddings": True}}}
+
+    def test_only_the_value_changes(self):
+        bp, ((url, body),) = self.derive()
+        self.assertEqual((bp, url), ({"id": "blp_new", "key": "k-emb"}, "https://x/api/agents/blueprints"))
+        self.assertEqual((body["blueprint_key"], body["project_id"]), ("k-emb", "prj_1"))
+        self.assertEqual(body["document"]["values"], {"window_size": 4, "output_embeddings": True})
+        self.assertEqual(body["document"]["models"], {"head": "aar_1"})
+        self.assertNotIn("blueprint_id", body["document"])          # the server assigns it, and refuses one
+
+    def test_where_creating_is_refused_the_caller_refits(self):
+        self.assertIsNone(self.derive(refuse=Refused(403, "capability_locked"))[0])
+        with self.assertRaises(atai_api.ApiError):
+            self.derive(refuse=Refused(400, "bad_request"))
+
+    def test_one_already_made_is_reused_unless_it_differs(self):
+        self.assertEqual(self.derive(existing=self.made()), ({"id": "blp_old", "key": "k-emb"}, []))
+        with self.assertRaises(SystemExit):
+            self.derive(existing=self.made("aar_other"))
+
+
+class Patience(unittest.TestCase):
+    """An outage is waited out; a POST that may have been applied is not sent twice."""
+
+    def call(self, fn, failures, error):
         calls = []
 
-        class Resp:
-            def __enter__(self):
-                return self
+        def fake(method, url, body=None):
+            calls.append((method, url))
+            if len(calls) <= failures:
+                raise error
+            return {"ok": True}
+        with platform(fake), mock.patch("builtins.print"):
+            try:
+                return fn(), calls
+            except atai_api.ApiError as e:
+                return e, calls
 
-            def __exit__(self, *a):
-                return False
+    def test_a_query_outlasts_the_clients_own_attempts(self):
+        for error in (requests.ReadTimeout("timed out"), Refused(504)):
+            answer, calls = self.call(lambda: atai_api.query("ses_1", {}), 5, error)
+            self.assertEqual((answer, len(calls)), ({"ok": True}, 6))
 
-            def read(self):
-                return b'{"ok": true}'
+    def test_a_poll_outlasts_the_clients_own_attempts(self):
+        answer, _ = self.call(lambda: atai_api.get("sessions", "ses_1"), 7, requests.ConnectionError("reset"))
+        self.assertEqual(answer, {"ok": True})
 
-        def urlopen(req, timeout):
-            calls.append(req)
-            if len(calls) == 1:
-                raise TimeoutError("The read operation timed out")
-            return Resp()
-        with mock.patch.dict(os.environ, {"ATAI_API_KEY": "k"}), \
-                mock.patch.object(atai_http.urllib.request, "urlopen", urlopen), \
-                mock.patch.object(atai_http.time, "sleep", lambda s: None):
-            return atai_http.request("POST", "https://x/api/agents/sessions/s/query", {"data": []}, **kw), calls
+    def test_a_create_that_may_have_been_applied_is_sent_once(self):
+        for error in (requests.ReadTimeout("timed out"), Refused(502)):
+            answer, calls = self.call(lambda: atai_api.create_package("blp_1", "n"), 1, error)
+            self.assertIsInstance(answer, atai_api.ApiError)
+            self.assertEqual(len(calls), 1)
 
-    def test_an_idempotent_post_is_retried(self):
-        answer, calls = self.run_request(idempotent=True)
-        self.assertEqual((answer, len(calls)), ({"ok": True}, 2))
-
-    def test_a_plain_post_is_not(self):
-        with self.assertRaises(TimeoutError):
-            self.run_request()
+    def test_a_refusal_is_raised_at_once(self):
+        answer, calls = self.call(lambda: atai_api.get("sessions", "ses_1"), 9, Refused(404, "not_found"))
+        self.assertEqual((answer.status_code, len(calls)), (404, 1))
 
 
-class ClientHeader(unittest.TestCase):
-    """Every platform call names agent_skills as its X-Atai-Client, so the platform
-    attributes Path 2 traffic to the skills rather than to an unknown client."""
-
+class Requests(unittest.TestCase):
     def test_platform_calls_carry_auth_and_client(self):
-        sent = []
-
-        class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                return b'{"file_id": "f"}'
-
-        def urlopen(req, timeout):
-            sent.append(req)
-            return Resp()
-        with tempfile.NamedTemporaryFile(suffix=".csv") as f, \
-                mock.patch.dict(os.environ, {"ATAI_API_KEY": "k", "ATAI_API_ENDPOINT": "https://x"}), \
-                mock.patch.object(atai_http.urllib.request, "urlopen", urlopen):
-            atai_http.check_auth(log=lambda *a: None)
-            atai_http.request("GET", "https://x/api/agents/blueprints")
-            atai_http.upload_file(f.name)
-            deliver.fetch("p")
+        """Every platform call names agent_skills as its X-Atai-Client."""
+        def fake(method, url, body=None):
+            return b"a,b\n" if "/files/" in url else {"file_id": "f", "data": []}
+        with tempfile.TemporaryDirectory() as d, platform(fake) as sent:
+            src = os.path.join(d, "a.csv")
+            open(src, "w").close()
+            atai_api.check_auth(log=lambda *a: None)
+            atai_api.upload_file(src, "renamed.csv")
+            atai_api.query("ses_1", {})
+            self.assertEqual(deliver.fetch("/api/files/fil_1/content"), "a,b\n")
         self.assertEqual(len(sent), 4)
-        for req in sent:
-            self.assertEqual(req.get_header("Authorization"), "Bearer k")
-            self.assertEqual(req.get_header("X-atai-client"), "agent_skills")
+        self.assertEqual(sent[-1][1], "https://x/api/files/fil_1/content")     # against the root, not /api/api
+        for _, _, headers in sent:
+            self.assertEqual((headers["Authorization"], headers["X-Atai-Client"]), ("Bearer k", "agent_skills"))
+
+    def test_a_presigned_result_url_gets_no_key(self):
+        with platform(lambda *a: b"x") as sent:
+            atai_api.read_result("https://bucket.test/o?sig=1")
+        self.assertEqual(sent[0][2], {})
+
+    def test_an_upload_keeps_the_name_it_is_given(self):
+        names = []
+
+        def fake(method, url, body=None):
+            names.append(body.fields["file"][0])
+            return {"file_id": names[-1]}
+        with tempfile.NamedTemporaryFile(suffix=".csv") as f, platform(fake):
+            self.assertEqual(atai_api.upload_file(f.name, "osm-x.csv")["file_id"], "osm-x.csv")
+        self.assertEqual(names, ["osm-x.csv"])
+
+    def test_list_all_passes_the_cursor_back(self):
+        pages = {None: {"data": [{"id": 1}], "has_more": True, "next_cursor": "c"}, "c": {"data": [{"id": 2}]}}
+
+        def fake(method, url, body=None):
+            return pages["c" if "after=c" in url else None]
+        with platform(fake):
+            self.assertEqual([t["id"] for t in atai_api.list_trials("opt_1")], [1, 2])
+
+    def test_optimization_request(self):
+        """The body `optimize.py` posts, as SKILL.md documents it."""
+        posted = []
+
+        def fake(method, url, body=None):
+            posted.append((url, body))
+            return {"id": "opt_1"}
+        with platform(fake):
+            atai_api.agents().optimizations.create("blp_1", objective="macro_f1", name="n", search_space={"parameters": {}},
+                                                   max_trials=2, overrides={"values": {}}, training_examples=[{"name": "t"}], validation_examples=[{"name": "v"}])
+        self.assertEqual(posted, [("https://x/api/agents/optimizations", {
+            "blueprint_id": "blp_1", "objective": "macro_f1", "name": "n", "search_space": {"parameters": {}},
+            "budget": {"max_trials": 2}, "overrides": {"values": {}},
+            "training_examples": [{"name": "t"}], "validation_examples": [{"name": "v"}]})])
 
 
 @unittest.skipIf(library_embeddings is None, "numpy not installed")
@@ -534,10 +572,10 @@ class TestLibraryServing(unittest.TestCase):
             manifest["library"]["files"].append({"file": f"library/{state}.csv", "state": state, "rows": rows})
         asked, calls = [], []
 
-        def fake(method, url, body=None, idempotent=None, **_):
+        def fake(method, url, body=None):
             if url.endswith("/query"):
                 if failing_query:
-                    raise RuntimeError("POST /query failed (500)")
+                    raise Refused(500)
                 asked.append(body["events"][0]["event_data"]["contents"])
                 if answer:
                     return {"response": {"data": [answer]}}
@@ -551,7 +589,7 @@ class TestLibraryServing(unittest.TestCase):
             if method == "POST" and path in ("/packages", "/deployments", "/sessions"):
                 return {"id": {"/packages": "pkg_s", "/deployments": "dpl_s", "/sessions": "ses_s"}[path]}
             if method == "GET" and path.startswith("/packages/"):
-                return {"id": path.split("/")[-1], "status": "ready", "blueprint_ids": [session_bp]}
+                return {"id": path.split("/")[-1], "status": "ready", "blueprints": [{"blueprint_id": session_bp}]}
             if method == "GET" and path.startswith("/deployments/"):
                 return {"id": path.split("/")[-1], "status": "ready", "package_id": "pkg_app"}
             if method == "GET" and path.startswith("/sessions/"):
@@ -561,10 +599,9 @@ class TestLibraryServing(unittest.TestCase):
         lib = os.path.join(out, "library_state.json")
         if not os.path.exists(lib):
             json.dump({"endpoint": "https://x", "embeddings_blueprint": self.EMB}, open(lib, "w"))
-        fakes = dict(request=fake, agents=lambda: "https://x/api/agents", root=lambda: "https://x")
         with mock.patch.multiple(library_embeddings, load_dotenv=lambda: None, check_auth=lambda log: None,
-                                 load_manifest=lambda roles: manifest, **fakes), \
-                mock.patch.multiple(atai_http, **fakes), mock.patch.object(atai_http.time, "sleep", lambda s: None):
+                                 load_manifest=lambda roles: manifest), \
+                platform(fake):
             library_embeddings.main(["--roles", roles, "--out", out, *(["--serving"] if serving else []), *args])
         return out, asked, calls
 
@@ -591,7 +628,7 @@ class TestLibraryServing(unittest.TestCase):
         self.assertEqual(deleted, ["/sessions/ses_s", "/deployments/dpl_s", "/packages/pkg_s"])
         self.assertFalse(os.path.exists(os.path.join(out, "library_serving_state.json")))
         out = tempfile.mkdtemp()                          # a query fails: they are deleted all the same
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(atai_api.ApiError):
             _, _, calls = self.serve(out=out, failing_query=True)
         self.assertFalse(os.path.exists(os.path.join(out, "library_serving_state.json")))
 

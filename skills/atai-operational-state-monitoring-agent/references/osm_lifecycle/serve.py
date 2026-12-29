@@ -41,9 +41,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (agents, check_auth, create_package, deploy, deployment_ready, end as end_one,  # noqa: E402
-                       lifecycle_url, load_dotenv, open_session, package_ready, request, root, same_deployment,
-                       wait_for)
+from atai_api import (ApiError, agents, check_auth, create_package, deploy, deployment_ready, end as end_one,  # noqa: E402
+                      load_dotenv, open_session, package_ready, patient, query, root, same_deployment, wait_for)
 from common import load_manifest, log  # noqa: E402
 from score import scores  # noqa: E402
 
@@ -94,7 +93,7 @@ def end(ex):
             continue
         try:
             end_one(kind, obj)
-        except RuntimeError as e:
+        except ApiError as e:
             log(f"cleanup: {e}; cleanup.py retries it")
             ok = False
     return ok
@@ -127,7 +126,7 @@ def main(argv=None):
         sys.exit(f"the blueprint in {ts_path} is on {test['endpoint']}, a different deployment from {root()}")
     promoted = test["blueprint"]["key"]
     # by id: a key registered in a project resolves only with ?project_id=
-    values = request("GET", f"{agents()}/blueprints/{test['blueprint']['id']}")["document"]["values"]
+    values = patient(agents().blueprints.get, test["blueprint"]["id"])["document"]["values"]
     window = values["window_size"]
     if "data_columns" not in values:
         sys.exit(f"{promoted} doesn't pin data_columns, which serving reads from values: "
@@ -178,8 +177,7 @@ def main(argv=None):
             got = served[name] = []
             for k, count in chunks(firsts, window, wpq):
                 t = time.time()
-                answer = request("POST", lifecycle_url("sessions", ex["session"]) + "/query",
-                                 query_body(X[firsts[k]:firsts[k] + count * window]), idempotent=True)
+                answer = query(ex["session"], query_body(X[firsts[k]:firsts[k] + count * window]))
                 latency.append(time.time() - t)
                 records = (answer.get("response") or {}).get("data")
                 if not isinstance(records, list) or len(records) != count:
