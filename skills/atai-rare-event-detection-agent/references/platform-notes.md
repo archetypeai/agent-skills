@@ -87,10 +87,14 @@ blueprint; checked again on production through packages, deployments and session
 - **One project holds everything:** an optimization takes its project from the blueprint it
   searches, so `optimize.py` copies `red` into the project first (`POST
   /agents/blueprints/red/copy`); promoted blueprints, packages, deployments and sessions follow.
-- **A package carries no values.** It runs the promoted blueprint as it is: the trial's
-  window and step, so delivery and serving are at the trial's step (a bundle could set
-  `step_size: 1`). An output such as `output_embeddings` needs a blueprint of its own (a
-  1-trial optimization at the trial's values plus the switch, promoted).
+- **A package carries no values, and a session takes none** (any key is a 422,
+  `invalid_session_values`: the classifier was fitted with it). It runs the promoted
+  blueprint as it is: the trial's window and step, so delivery and serving are at the trial's step (a bundle could set
+  `step_size: 1`). An output such as `output_embeddings` needs a blueprint of its own:
+  created from the promoted document (without its `blueprint_id`) with the value changed, it keeps
+  the same `aar_…` classifier (production, 2026-12-28, a developer key), where a copy with the
+  override is a 400. The free trial refuses the create (403): there it is a 1-trial optimization
+  at the trial's values plus the switch, promoted.
 - **A batch deployment is ready at once; a serving one in seconds,** and it holds a serving
   worker until stopped.
 - **Delete in order:** sessions, then the deployment (stopped), then the package; each holds

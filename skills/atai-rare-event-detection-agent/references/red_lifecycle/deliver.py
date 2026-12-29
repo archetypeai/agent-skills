@@ -36,9 +36,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (TERMINAL, authorize, check_auth, deploy, deployment_ready, lifecycle_url,  # noqa: E402
-                       load_dotenv, open_session, ready_package, request, result_url, root, same_deployment,
-                       upload_file)
+from atai_api import (TERMINAL, ApiError, agents, check_auth, deploy, deployment_ready, get,  # noqa: E402
+                      load_dotenv, open_session, patient, ready_package, results, root, same_deployment, transient,
+                      upload_file)
+from atai_api import download as fetch  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import load_manifest, log, stamp  # noqa: E402
 
@@ -77,10 +78,10 @@ def retire_other_splits(state, save, planned, names):
     for name in [n for n in runs if n not in names and n.split(" rows ")[0] in planned]:
         ses = runs[name]
         try:
-            if request("GET", lifecycle_url("sessions", ses)).get("status") not in TERMINAL:
-                request("POST", lifecycle_url("sessions", ses) + "/cancel", {})
+            if get("sessions", ses).get("status") not in TERMINAL:
+                patient(agents().sessions.cancel, ses, idempotent=True)
                 log(f"{name}: cancelled session {ses}, a run of another split")
-        except RuntimeError as e:
+        except ApiError as e:
             log(f"{name}: session {ses}: {e}; cleanup.py deletes it")
         del runs[name]
     save()
@@ -120,7 +121,7 @@ def poll(session_id, timeout_s=3 * 3600):
     `error`; its /events say what happened (opened, dispatched as a job, completed)."""
     t0 = time.time()
     while time.time() - t0 < timeout_s:
-        st = request("GET", lifecycle_url("sessions", session_id)).get("status")
+        st = get("sessions", session_id).get("status")
         if st in TERMINAL:
             return st
         time.sleep(20)
@@ -141,13 +142,9 @@ def download(session_id, dst, source, ts_col):
     check a second opinion."""
     end = last_ts(source, ts_col)
     for _ in range(40):
-        res = request("GET", lifecycle_url("sessions", session_id) + "/results").get("data", [])
+        res = results(session_id)
         if res and artifact_status(res[0]) in (None, "complete"):
-            import urllib.request
-            req = urllib.request.Request(result_url(res[0]["data"]["ref"]))
-            authorize(req)
-            with urllib.request.urlopen(req, timeout=300) as resp, open(dst + ".part", "wb") as fh:
-                fh.write(resp.read())
+            fetch(res[0]["data"]["ref"], dst + ".part")
             if covered(dst + ".part", end):
                 os.replace(dst + ".part", dst)
                 return dst
@@ -217,7 +214,7 @@ def main(argv=None):
         status = poll(runs[name])
         got = download(runs[name], dst, src, m["timestamp_column"])
         if not got and status in TERMINAL:   # forget it, even `completed` with no full output: a rerun opens a new one
-            error = str(request("GET", lifecycle_url("sessions", runs[name])).get("error") or "")
+            error = str(get("sessions", runs[name]).get("error") or "")
             if "DeadlineExceeded" in error:
                 log(f"{name}: {error[:200]} A plain rerun hits it again: rerun with --max-windows-per-run N "
                     f"(the same windows in sessions of N, each well under the limit)")
@@ -235,7 +232,7 @@ def main(argv=None):
                 return one(job)
             except Exception as e:   # noqa: BLE001
                 text = f"{type(e).__name__} {e}"
-                if attempt < NETWORK_RETRIES and any(k in text for k in ("URLError", "urlopen", "timed out", "Connection")):
+                if attempt < NETWORK_RETRIES and transient(e):
                     log(f"{job[0]}: network error ({e}); retrying in {NETWORK_WAIT_S} s")
                     time.sleep(NETWORK_WAIT_S)
                     continue
