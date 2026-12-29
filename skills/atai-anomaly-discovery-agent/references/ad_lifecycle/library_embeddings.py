@@ -9,8 +9,9 @@
 
 The promoted detector is fitted on the library's windows, but it is a registry artifact with
 no download route, so those windows' embeddings can't be read back. They can be recomputed:
-a package carries no values, so an embeddings blueprint comes first, a 1-trial optimization
-at the promoted trial's values with `output_embeddings: true`, promoted (resumable through
+a package carries no values, so an embeddings blueprint comes first: created from the promoted
+one's document with `output_embeddings: true`, on the same detector. The free trial can't create
+blueprints: there it is a 1-trial optimization at the same values, promoted (resumable through
 <out>/library_state.json). The same encoder on the same windows (the trial's window and step,
 tiled from each file's row 0).
 
@@ -52,8 +53,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_api import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready, get,  # noqa: E402
-                      list_trials, load_dotenv, open_session, package_ready, patient, query, ready_package, root,
+from atai_api import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready,  # noqa: E402
+                      derive_blueprint, get, list_trials, load_dotenv, open_session, package_ready, patient, query, ready_package, root,
                       same_deployment, upload_all, upload_file, wait, wait_for)
 from common import base_values, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import download, poll  # noqa: E402
@@ -73,12 +74,19 @@ def out_path(out, f):
 
 
 def embeddings_blueprint(a, m, test, state, save):
-    """{id, key} of a blueprint at the promoted trial's values with output_embeddings on: a
-    1-trial optimization of the project's copy of `ad`, then promoted. Resumable through `state`."""
+    """{id, key} of the promoted blueprint with output_embeddings on, created from its document;
+    where that is refused (the free trial), a 1-trial optimization of the project's copy of `ad`
+    at its values, then promoted. Resumable through `state`."""
     if state.get("embeddings_blueprint"):
         return state["embeddings_blueprint"]
     vals = test["blueprint"]["values"]
     if not state.get("embeddings_optimization"):
+        src = test["blueprint"]
+        bp = derive_blueprint(src["id"], {"output_embeddings": True}, f"{src['key']}-emb", f"{a.name} embeddings", log)
+        if bp:
+            state["embeddings_blueprint"] = bp
+            save()
+            return bp
         base = json.load(open(os.path.join(a.out, "project_state.json")))["base"]
         lib, val = role_paths(a.roles, m, "library"), role_paths(a.roles, m, "validation")
         ids = upload_all(lib + val, a.roles, cache_path(a.out), prefix=a.name, log=log)

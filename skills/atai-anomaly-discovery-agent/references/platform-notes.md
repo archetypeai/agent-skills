@@ -105,7 +105,7 @@ These replace bundles and agent instances, which production answers 404 for sinc
   the project and by platform blueprints: `ad` itself is taken.
 - **A package carries no values.** It runs the promoted blueprint as stored; its
   `blueprints[0].resolved_models` pins the encoder (`mdl_…`) and the fitted detector
-  (`aar_…`). Outputs (`output_score`, `output_embeddings`) and the step are set at Optimize.
+  (`aar_…`). `output_score` and the step are set at Optimize.
   A package was `ready` within seconds.
 - **A batch deployment is ready at once; a serving one in seconds.** A batch session per
   file ran the sample's 2 delivery files in 83 s at step 8 (`session opened`, `dispatched as
@@ -116,8 +116,11 @@ These replace bundles and agent instances, which production answers 404 for sinc
 - **Result refs are root paths**: `/sessions/{id}/results` gives
   `data[0].data.ref = "/api/files/<fil_…>/content"`; resolve it against the deployment root.
   The output CSV is the same as a bundle run's.
-- **`output_embeddings: true` needs its own blueprint.** A 1-trial optimization pinning the
-  winner's values plus the switch, then promoted, scored the same as the winner (TEP:
+- **`output_embeddings: true` or another threshold needs its own blueprint, not a refit.** A copy
+  with the override is a 400, but a blueprint created from the promoted document (without its
+  `blueprint_id`) with the value changed keeps the same `aar_…` detector (production,
+  2026-12-28, a developer key). The free trial refuses the create (403): there a 1-trial
+  optimization pinning the winner's values plus the change scored the same as the winner (TEP:
   validation macro-F1 0.8547 both). One TEP delivery file's output was 327 MB with it on.
 - **Listing:** `GET /agents/deployments?package_id=`, `GET /agents/sessions?deployment_id=`,
   each filterable by `status` and `project_id`.

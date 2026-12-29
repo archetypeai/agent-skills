@@ -443,6 +443,50 @@ class Promote(unittest.TestCase):
         self.assertEqual(calls[0][2]["blueprint_key"], "ad-mine")
         self.assertEqual(bp["key"], "ad-mine")
 
+
+class DeriveBlueprint(unittest.TestCase):
+    """A value the fit doesn't read is changed on a new blueprint, made from the promoted document."""
+    SOURCE = {"id": "blp_p", "blueprint_key": "k", "project_id": "prj_1", "document": {
+        "blueprint_id": "blp_p", "name": "p", "values": {"window_size": 4, "output_embeddings": False},
+        "models": {"head": "aar_1"}, "nodes": {}}}
+
+    def derive(self, existing=None, refuse=None):
+        posted = []
+
+        def fake(method, url, body=None):
+            if method == "POST":
+                posted.append((url, body))
+                if refuse:
+                    raise refuse
+                return {"id": "blp_new"}
+            if "?" in url:
+                return {"data": [{"id": "blp_old", "blueprint_key": "k-emb"}] if existing else []}
+            return existing if url.endswith("/blp_old") else self.SOURCE
+        with platform(fake):
+            return atai_api.derive_blueprint("blp_p", {"output_embeddings": True}, "k-emb", "n", lambda m: None), posted
+
+    def made(self, model="aar_1"):
+        return {"id": "blp_old", "document": {"models": {"head": model}, "values": {"window_size": 4, "output_embeddings": True}}}
+
+    def test_only_the_value_changes(self):
+        bp, ((url, body),) = self.derive()
+        self.assertEqual((bp, url), ({"id": "blp_new", "key": "k-emb"}, "https://x/api/agents/blueprints"))
+        self.assertEqual((body["blueprint_key"], body["project_id"]), ("k-emb", "prj_1"))
+        self.assertEqual(body["document"]["values"], {"window_size": 4, "output_embeddings": True})
+        self.assertEqual(body["document"]["models"], {"head": "aar_1"})
+        self.assertNotIn("blueprint_id", body["document"])          # the server assigns it, and refuses one
+
+    def test_where_creating_is_refused_the_caller_refits(self):
+        self.assertIsNone(self.derive(refuse=Refused(403, "capability_locked"))[0])
+        with self.assertRaises(atai_api.ApiError):
+            self.derive(refuse=Refused(400, "bad_request"))
+
+    def test_one_already_made_is_reused_unless_it_differs(self):
+        self.assertEqual(self.derive(existing=self.made()), ({"id": "blp_old", "key": "k-emb"}, []))
+        with self.assertRaises(SystemExit):
+            self.derive(existing=self.made("aar_other"))
+
+
 class DeliverResume(unittest.TestCase):
     """A file whose session failed without a complete output gets a new session on the next run;
     a file longer than --max-windows-per-run goes in several sessions whose outputs join to its own."""

@@ -202,6 +202,13 @@ def test_fit(api):
     promoted = api.call("POST", f"/agents/optimizations/{opt}/trials/{trial['id']}/promote", {"name": "ad http"})
     api.made.append(("blueprint", promoted["id"]))
     assert promoted["blueprint_key"] == f"ad-fit-{api.tag}-{trial['id']}"           # the platform's key
+    source = {k: v for k, v in api.call("GET", f"/agents/blueprints/{promoted['id']}")["document"].items() if k != "blueprint_id"}
+    api.call("POST", f"/agents/blueprints/{promoted['id']}/copy", {"project_id": project, "blueprint_key": f"ad-emb-{api.tag}",
+             "overrides": {"values": {"output_embeddings": True}}}, ok=(400,))      # a fitted model's values can't change on a copy
+    source["values"]["output_embeddings"] = True
+    made = api.make("blueprint", "/agents/blueprints", {"blueprint_key": f"ad-emb-{api.tag}", "project_id": project, "document": source})
+    doc = api.call("GET", f"/agents/blueprints/{made}")["document"]
+    assert doc["values"] == source["values"] and doc["models"] == source["models"]  # the same fitted model
     ev = api.make("eval", "/agents/evals", {"blueprint_id": promoted["id"], "name": "ad http", "emit_predictions": True,
                                              "examples": examples("test", {"column": "label"}, 1, fault_from=600)})
     done = api.wait(f"/agents/evals/{ev}", {"completed"}, 3 * 3600, 15)
