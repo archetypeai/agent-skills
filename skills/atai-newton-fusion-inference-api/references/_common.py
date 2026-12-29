@@ -41,19 +41,20 @@ FUSION = "newton-fusion-1.0"
 DEFAULT_MODEL = C26
 MODELS = {"c26": C26, "fusion": FUSION}
 
-# Fusion reasoning. `/no_think` at the end of the user's text keeps the
-# <think> block empty, but ONLY when the request carries an image or video;
-# on text-only requests Fusion reasons anyway. `/think` does not force
-# reasoning, so reasoning mode sends no switch. Whenever Fusion reasons it can
-# outrun the budget: on a short text question it reasoned for ~7-9k characters
-# (2048 tokens ran out), and on a dense video it looped counting objects. A
-# mild repetition penalty fixed both in every test. Even so, a 14-line log
-# took ~9k characters of reasoning (~37 s), so reasoning gets 4096 tokens.
-# The penalty only takes effect on /inference/query: Chat Completions and
-# Responses accept it and ignore it (measured on production, 2026-11-15).
+# Fusion reasoning (production, 2026-12-29). Fusion decides whether to reason.
+# `/no_think` at the end of the user's text usually stops it when the request
+# carries an image or video, not always; on text-only requests it reasons about
+# as often with the switch as without. Reasoning can outrun the budget and leave
+# no answer, so when it is likely the budget is 4096 tokens, with a mild
+# repetition penalty against loops. /inference/query and Chat Completions apply
+# the penalty; Responses refuses the field with a 400, so respond() leaves it out.
 NO_THINK = " /no_think"
 REASONING_PARAMS = {"repetition_penalty": 1.1}
 REASONING_MIN_TOKENS = 4096
+NO_ANSWER = (
+    "Fusion ran out of tokens while reasoning and gave no answer. Raise the token "
+    "budget, or add /no_think if the request has an image or video."
+)
 
 # Inline media (base64 / data URIs) count toward the request body, which is
 # capped at 2 MiB (413 above it). Upload anything bigger and send its `fil_` uid
@@ -138,10 +139,7 @@ def split_thinking(text: str) -> tuple[str, str]:
         thinking, closed, answer = text.partition("</think>")
         return (answer.strip(), thinking.strip()) if closed else (text.strip(), "")
     if not match.group(2):
-        raise RuntimeError(
-            "Fusion ran out of tokens while reasoning and gave no answer. "
-            "Raise the token budget or add /no_think (works with media only)."
-        )
+        raise RuntimeError(NO_ANSWER)
     return text[match.end():].strip(), match.group(1).strip()
 
 
@@ -150,8 +148,8 @@ def _fusion_text(text: str, model: str, reasoning: bool) -> str:
 
 
 def _fusion_params(model: str, reasoning: bool, max_tokens: int, has_media: bool) -> tuple[int, dict[str, Any]]:
-    """Fusion reasons in reasoning mode AND on any text-only request (where
-    /no_think is ignored), so both get a budget big enough to finish."""
+    """Fusion may reason in reasoning mode AND on any text-only request (where
+    /no_think doesn't stop it), so both get a budget big enough to finish."""
     if model != FUSION:
         return max_tokens, {}
     if reasoning or not has_media:
@@ -258,7 +256,7 @@ def respond(
     `{"type": "input_image", "image_url": data_uri(...)}`,
     `{"type": "input_video", "video_url": data_uri(...)}`.
     """
-    max_output_tokens, extra = _fusion_params(
+    max_output_tokens, _ = _fusion_params(
         model, reasoning, max_output_tokens, any(p.get("type") != "input_text" for p in content)
     )
     content = [
@@ -269,7 +267,6 @@ def respond(
         "model": model,
         "input": [{"role": "user", "content": content}],
         "max_output_tokens": max_output_tokens,
-        **extra,
         **params,
     }
     if instructions:
@@ -280,18 +277,30 @@ def respond(
 
 
 def extract_text(payload: dict[str, Any]) -> str:
-    """Model text from any of the three response shapes."""
+    """Model text from any of the three response shapes.
+
+    Fusion's reasoning is a `<think>` block in the text on /inference/query
+    (split_thinking() removes it), `message.reasoning` on Chat Completions, and a
+    separate `reasoning` item on Responses. Raises when there is only reasoning.
+    """
     choices = payload.get("choices")
     if isinstance(choices, list) and choices:
-        return (choices[0].get("message") or {}).get("content") or ""
+        message = choices[0].get("message") or {}
+        if not message.get("content") and message.get("reasoning"):
+            raise RuntimeError(NO_ANSWER)
+        return message.get("content") or ""
     output = payload.get("output")
     if isinstance(output, list):
-        return "".join(
+        text = "".join(
             part.get("text", "")
             for item in output
+            if item.get("type") != "reasoning"
             for part in (item.get("content") or [])
             if isinstance(part, dict)
         )
+        if not text and any(item.get("type") == "reasoning" for item in output):
+            raise RuntimeError(NO_ANSWER)
+        return text
     response_field = payload.get("response")
     if isinstance(response_field, dict):
         if response_field.get("success") is False:

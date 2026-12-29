@@ -59,7 +59,7 @@ class Api:
     def respond(self, model, content, **fields):
         reply = self.post("responses", {"model": model, "input": [{"role": "user", "content": content}],
                                         "max_output_tokens": 100, **fields})
-        return "".join(p["text"] for item in reply["output"] for p in item.get("content") or [] if "text" in p)
+        return "".join(p["text"] for item in reply["output"] if item["type"] == "message" for p in item["content"])
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +120,43 @@ def test_refused_on_query(api, extra):
         extra = {"events": [{"type": "data.base64_img",
                              "event_data": {"contents": b64(IMAGE), "mime_type": "image/jpeg"}}]}
     api.post("query", {"model": C26, "query": "Describe this.", "max_new_tokens": 20, **extra}, want=400)
+
+
+def test_repetition_penalty(api):
+    ask = "Write the word alpha 200 times, separated by spaces."
+    chat = [api.chat(C26, ask, temperature=0, **extra).count("alpha") for extra in ({}, {"repetition_penalty": 1.8})]
+    assert chat[1] < chat[0] / 2, chat
+    api.post("responses", {"model": C26, "input": ask, "max_output_tokens": 20, "repetition_penalty": 1.1}, want=400)
+
+
+def test_fusion_reasoning_is_apart_from_the_answer(api):
+    ask = "Three pumps A, B, C: A is faster than B, C is slower than B. Rank them."
+    reply = api.post("responses", {"model": FUSION, "input": ask, "max_output_tokens": 4096})
+    assert {item["type"] for item in reply["output"]} <= {"reasoning", "message"}
+    assert "<think>" not in _common.extract_text(reply)
+    message = api.post("chat/completions", {"model": FUSION, "max_tokens": 4096,
+                                            "messages": [{"role": "user", "content": ask}]})["choices"][0]["message"]
+    assert message["content"] and "<think>" not in message["content"]
+
+
+def test_session_values(api):
+    image = {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64(IMAGE)}"}}
+    body = {"model": C26, "max_tokens": 20, "messages": [{"role": "user", "content": [
+        image, {"type": "text", "text": "What is this?"}]}]}
+    default = api.post("chat/completions", body)["usage"]["prompt_tokens"]
+    api.post("sessions", {"model": C26, "values": {"max_frames": 64}}, want=422)
+    api.post("sessions", {"model": C26, "values": {"num_frames": 129}}, want=422)
+    session = api.post("sessions", {"model": C26, "values": {"num_frames": 64, "image_size": None}}, want=201)["id"]
+    try:
+        assert api.post(f"sessions/{session}/chat/completions", body)["usage"]["prompt_tokens"] > default
+        clip = [f"base64:{b64(CLIP)}"]
+        out = api.post(f"sessions/{session}/query", {"model": C26, "query": "What tool is used? One sentence.",
+                                                     "file_ids": clip, "max_new_tokens": 60})["response"]
+        assert "wrench" in out["response"][0].lower(), out
+    finally:
+        api.post(f"sessions/{session}/cancel", {})
+        r = requests.delete(f"{api.base}/inference/sessions/{session}", headers=api.headers, timeout=60)
+        assert r.ok, r.text[:300]
 
 
 def test_uploaded_image_on_all_three(api):
