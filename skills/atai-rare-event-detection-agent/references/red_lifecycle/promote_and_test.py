@@ -39,12 +39,11 @@ import json
 import os
 import sys
 import time
-import urllib.request
 
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import TERMINAL, agents, authorize, check_auth, files_url, list_trials, load_dotenv, report_event, request, root, same_deployment, upload_all, wait  # noqa: E402
+from atai_api import TERMINAL, agents, api, check_auth, client, list_trials, load_dotenv, patient, report_event, root, same_deployment, upload_all, wait  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import pieces  # noqa: E402
@@ -72,11 +71,10 @@ def promote(run, trial, name, key=None):
     if trial.get("promoted_blueprint"):
         bp = trial["promoted_blueprint"]
         return {"id": bp["id"], "key": bp["blueprint_key"], "trial": trial["id"], "values": vals}
-    url = f"{agents()}/optimizations/{run['optimization']}/trials/{trial['id']}/promote"
-    body = {"name": f"{name} (window {vals.get('window_size')}, step {vals.get('step_size')}, {vals.get('metric')})",
-            "description": f"Promoted from {run['optimization']}, trial {trial['id']}."}
     # the platform's key unless one is asked for: choosing it needs the admin role outside projects
-    bp = request("POST", url, {**body, "blueprint_key": key} if key else body)
+    bp = patient(agents().optimizations.promote_trial, run["optimization"], trial["id"], blueprint_key=key,
+                 name=f"{name} (window {vals.get('window_size')}, step {vals.get('step_size')}, {vals.get('metric')})",
+                 description=f"Promoted from {run['optimization']}, trial {trial['id']}.")
     return {"id": bp["id"], "key": bp["blueprint_key"], "trial": trial["id"], "values": vals}
 
 
@@ -179,12 +177,12 @@ def test_in_pieces(a, m, bp, state, sf):
     ids = upload_all([x["path"] for x in state["pieces"]], a.out, cache_path(a.out), prefix=a.name, log=log)
     while True:
         for d in state.get("dropped", []):
-            d["status"] = request("GET", f"{agents()}/evals/{d['eval']}").get("status")
+            d["status"] = patient(agents().evals.get, d["eval"]).get("status")
         state["dropped"] = [d for d in state.get("dropped", []) if d["status"] not in TERMINAL]
         running = len(state["dropped"])
         for x in state["pieces"]:
             if x.get("eval") and x.get("status") not in TERMINAL:
-                x["status"] = request("GET", f"{agents()}/evals/{x['eval']}").get("status")
+                x["status"] = patient(agents().evals.get, x["eval"]).get("status")
                 if x["status"] in TERMINAL:
                     log(f"{os.path.basename(x['path'])}: eval {x['eval']} {x['status']}")
             running += bool(x.get("eval")) and x.get("status") not in TERMINAL
@@ -193,9 +191,8 @@ def test_in_pieces(a, m, bp, state, sf):
                 break
             if not x.get("eval"):
                 name = os.path.basename(x["path"])
-                ev = request("POST", f"{agents()}/evals", {
-                    "blueprint_id": bp["id"], "name": f"{a.name} test {name} {stamp()}", "emit_predictions": True,
-                    "examples": [example(name, ids[x["path"]])]})
+                ev = patient(agents().evals.create, bp["id"], [example(name, ids[x["path"]])],
+                             name=f"{a.name} test {name} {stamp()}", emit_predictions=True)
                 x["eval"], x["status"] = ev["id"], ev.get("status")
                 running += 1
                 log(f"{name}: eval {ev['id']} (rows {x['rows'][0]:,}-{x['rows'][1]:,})")
@@ -203,7 +200,7 @@ def test_in_pieces(a, m, bp, state, sf):
         failed = [x for x in state["pieces"] if x.get("status") in TERMINAL and x["status"] != "completed"]
         if failed:
             for x in failed:
-                ev = request("GET", f"{agents()}/evals/{x['eval']}")
+                ev = patient(agents().evals.get, x["eval"])
                 log(f"{os.path.basename(x['path'])}: eval {x['eval']} {x['status']}: {ev.get('error')}")
                 x.pop("eval"), x.pop("status")
             json.dump(state, open(sf, "w"), indent=1)
@@ -214,7 +211,7 @@ def test_in_pieces(a, m, bp, state, sf):
 
     reports, preds = [], []
     for x in state["pieces"]:
-        ev = request("GET", f"{agents()}/evals/{x['eval']}")
+        ev = patient(agents().evals.get, x["eval"])
         if not ev.get("metrics_report"):
             log(f"{os.path.basename(x['path'])}: eval {x['eval']} completed without a metrics report")
             x.pop("eval"), x.pop("status")
@@ -222,7 +219,7 @@ def test_in_pieces(a, m, bp, state, sf):
             sys.exit("rerun to test that piece again")
         reports.append(ev["metrics_report"])
         pred = next(o["id"] for o in ev["output_artifacts"] if o.get("metadata", {}).get("kind") == "predictions")
-        for line in request_raw(f"{files_url()}/download/{pred}").decode().splitlines():
+        for line in predictions(pred).decode().splitlines():
             if line.strip():
                 p = json.loads(line)
                 p["example"] = x["file"]          # windows sort by their epoch start across pieces
@@ -233,11 +230,9 @@ def test_in_pieces(a, m, bp, state, sf):
     return ev, preds
 
 
-def request_raw(url):
-    req = urllib.request.Request(url)
-    authorize(req)
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        return resp.read()
+def predictions(file_id):
+    """An eval's predictions file: a line of JSON per window."""
+    return patient(client().files.local.requests_download, f"{api()}/files/download/{file_id}").content
 
 
 def main(argv=None):
@@ -281,18 +276,17 @@ def main(argv=None):
     elif "eval" not in state:
         test = role_paths(a.roles, m, "test")
         ids = upload_all(test, a.roles, cache_path(a.out), prefix=a.name, log=log)
-        ev = request("POST", f"{agents()}/evals", {
-            "blueprint_id": bp["id"], "name": f"{a.name} test {stamp()}", "emit_predictions": True,
-            "examples": [example(os.path.basename(p), ids[p]) for p in test]})
+        ev = patient(agents().evals.create, bp["id"], [example(os.path.basename(p), ids[p]) for p in test],
+                     name=f"{a.name} test {stamp()}", emit_predictions=True)
         state["eval"] = ev["id"]
         json.dump(state, open(sf, "w"), indent=1)
         log(f"eval {ev['id']}: {len(test)} test files")
     if not a.max_windows:
-        ev = wait(f"{agents()}/evals/{state['eval']}", state["eval"], log=log)
+        ev = wait(agents().evals.get, state["eval"], log=log)
         if ev["status"] != "completed" or not ev.get("metrics_report"):
             sys.exit(f"eval {state['eval']} ended {ev['status']}: {ev.get('error')}")
         pred = next(x["id"] for x in ev["output_artifacts"] if x.get("metadata", {}).get("kind") == "predictions")
-        raw = request_raw(f"{files_url()}/download/{pred}")
+        raw = predictions(pred)
         with open(os.path.join(a.out, "test-predictions.ndjson"), "wb") as fh:
             fh.write(raw)
         preds = [json.loads(x) for x in raw.decode().splitlines() if x.strip()]

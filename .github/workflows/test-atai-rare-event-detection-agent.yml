@@ -26,7 +26,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        # Path 1 is stdlib only, Path 2 needs numpy and pandas; pytest runs the tests (unittest or pytest style)
+        # the official client, numpy and pandas; pytest runs the tests (unittest or pytest style)
         run: |
           python -m pip install --upgrade pip
           pip install -r skills/atai-rare-event-detection-agent/references/red_lifecycle/requirements.txt pytest

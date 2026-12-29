@@ -10,9 +10,10 @@
 The promoted classifier is one prototype per class (`strategy: centroid`), but it is a registry
 artifact with no download route, and trials and evals return metrics and predictions, not
 embeddings. So the training windows are encoded again. A package carries no values, so an
-embeddings blueprint comes first: a 1-trial optimization of the project's copy of `red` at the
-promoted trial's values, with `output_embeddings: true` and `step_size` --step, promoted
-(resumable through <out>/library_state.json). The same encoder on the same windows (the
+embeddings blueprint comes first: created from the promoted one's document with
+`output_embeddings: true` and `step_size` --step, on the same classifier. The free trial can't
+create blueprints: there it is a 1-trial optimization at the same values, promoted (resumable
+through <out>/library_state.json). The same encoder on the same windows (the
 trial's window, tiled from each file's row 0 at --step). Each class's mean stands in for its
 prototype.
 
@@ -62,9 +63,9 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready, lifecycle_url,  # noqa: E402
-                       list_trials, load_dotenv, open_session, package_ready, ready_package, request, root,
-                       same_deployment, upload_all, upload_file, wait, wait_for)
+from atai_api import (TERMINAL, agents, check_auth, create_package, deploy, deployment_ready,  # noqa: E402
+                      derive_blueprint, get, list_trials, load_dotenv, open_session, package_ready, patient, query, ready_package, root,
+                      same_deployment, upload_all, upload_file, wait, wait_for)
 from common import base_values, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import download, poll  # noqa: E402
 from promote_and_test import promote  # noqa: E402
@@ -84,33 +85,39 @@ def out_path(out, f):
 
 
 def embeddings_blueprint(a, m, test, state, save):
-    """{id, key} of a blueprint at the promoted trial's values with output_embeddings on and
-    step_size --step: a 1-trial optimization of the project's copy of `red`, then promoted.
-    Resumable through `state`."""
+    """{id, key} of the promoted blueprint with output_embeddings on and step_size --step,
+    created from its document; where that is refused (the free trial), a 1-trial optimization
+    of the project's copy of `red` at its values, then promoted. Resumable through `state`."""
     if state.get("embeddings_blueprint"):
         return state["embeddings_blueprint"]
     vals = {**test["blueprint"]["values"], "step_size": a.step}
     pinned = {k: v for k, v in vals.items() if k != "metric"}
     if not state.get("embeddings_optimization"):
+        src = test["blueprint"]
+        bp = derive_blueprint(src["id"], {"output_embeddings": True, "step_size": a.step}, f"{src['key']}-emb-s{a.step}",
+                              f"{a.name} embeddings", log)
+        if bp:
+            state["embeddings_blueprint"] = bp
+            save()
+            return bp
         base = json.load(open(os.path.join(a.out, "project_state.json")))["base"]
         train = [(os.path.join(a.roles, f["file"]), f["class"]) for f in m["training"]]
         val = role_paths(a.roles, m, "validation")
         ids = upload_all([p for p, _ in train] + val, a.roles, cache_path(a.out), prefix=a.name, log=log)
-        o = request("POST", f"{agents()}/optimizations", {
-            "name": f"{a.name} embeddings {stamp()}", "blueprint_id": base["id"],
-            "primary": "event.foreground_macro_f1",
-            "overrides": {"values": {**base_values(m), **pinned, "output_embeddings": True}},
+        o = patient(
+            agents().optimizations.create, base["id"], objective=None, primary="event.foreground_macro_f1",
+            name=f"{a.name} embeddings {stamp()}", max_trials=1,
+            overrides={"values": {**base_values(m), **pinned, "output_embeddings": True}},
             # the search space can't be empty: the metric, with the trial's one value
-            "search_space": {"parameters": {"metric": {
+            search_space={"parameters": {"metric": {
                 "kind": "value", "spec": {"type": "categorical", "values": [vals["metric"]]}}}},
-            "budget": {"max_trials": 1},
-            "training_examples": [example(os.path.basename(p), ids[p], c) for p, c in train],
-            "validation_examples": [example(os.path.basename(p), ids[p]) for p in val]})
+            training_examples=[example(os.path.basename(p), ids[p], c) for p, c in train],
+            validation_examples=[example(os.path.basename(p), ids[p]) for p in val])
         state["embeddings_optimization"] = o["id"]
         save()
         log(f"optimization {o['id']}: 1 trial at {test['blueprint']['key']}'s values, step {a.step}, embeddings on")
     opt_id = state["embeddings_optimization"]
-    opt = wait(f"{agents()}/optimizations/{opt_id}", opt_id, log=log)
+    opt = wait(agents().optimizations.get, opt_id, log=log)
     trial = next((t for t in list_trials(opt_id) if t["status"] == "completed"), None)
     if opt["status"] != "completed" or not trial:
         sys.exit(f"{opt_id} is {opt['status']} with no completed trial: move {a.out}/library_state.json aside to try again")
@@ -152,7 +159,7 @@ def run_batch(a, files, emb, step, state, save):
             return True
         log(f"  {f['file']}: {status}, no complete output; rerun to retry")
         if status in TERMINAL:   # even `completed` with no full output: a rerun opens a new one
-            error = str(request("GET", lifecycle_url("sessions", runs[f["file"]])).get("error") or "")
+            error = str(get("sessions", runs[f["file"]]).get("error") or "")
             if "DeadlineExceeded" in error:
                 log(f"  {f['file']}: {error[:200]} A plain rerun hits it again: rerun with a larger --step "
                     f"(fewer windows) or --serving (no job time limit)")
@@ -183,16 +190,14 @@ def serving_session(a, emb, sp):
 
 def session_blueprints(session_id):
     """The blueprint ids a session runs: its deployment's package's."""
-    dpl = request("GET", lifecycle_url("sessions", session_id))["deployment_id"]
-    pkg = request("GET", lifecycle_url("deployments", dpl))["package_id"]
-    return request("GET", lifecycle_url("packages", pkg)).get("blueprint_ids", [])
+    pkg = get("deployments", get("sessions", session_id)["deployment_id"])["package_id"]
+    return [b["blueprint_id"] for b in get("packages", pkg).get("blueprints", [])]
 
 
 def run_serving(a, files, session, window, step, channels):
     """Each training file's windows, one /query each, written in the batch output's shape."""
-    def query(chunk):
-        rec = request("POST", lifecycle_url("sessions", session) + "/query", query_body(chunk, a.model),
-                      idempotent=True)["response"]["data"][0]
+    def embed(chunk):
+        rec = query(session, query_body(chunk, a.model))["response"]["data"][0]
         missing = [c for c in channels if f"embedding_{c}" not in rec]
         if missing:
             sys.exit(f"the session's answer has no embedding_{missing[0]}: its blueprint needs output_embeddings: true")
@@ -206,7 +211,7 @@ def run_serving(a, files, session, window, step, channels):
             df = pd.read_csv(os.path.join(a.roles, f["file"]))
             X, ts = df[channels].to_numpy(float), df[a.timestamp_column].to_numpy(float)
             first = starts(len(X), window, step)
-            recs = list(pool.map(query, [X[i:i + window] for i in first]))
+            recs = list(pool.map(embed, [X[i:i + window] for i in first]))
             rows = [{"start_timestamp": ts[i], "finish_timestamp": ts[i + window - 1],
                      "predicted_state": r.get("predicted_state"), "invalid": r.get("invalid", False),
                      **{f"embedding_{c}": json.dumps(r[f"embedding_{c}"]) for c in channels}}
