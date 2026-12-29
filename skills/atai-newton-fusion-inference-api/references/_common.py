@@ -55,12 +55,11 @@ NO_THINK = " /no_think"
 REASONING_PARAMS = {"repetition_penalty": 1.1}
 REASONING_MIN_TOKENS = 4096
 
-# Media go inline (base64 / data URIs) and count toward the request body, which
-# is capped at 2 MiB: a 1.4 MiB body worked, 2.1 MiB hung with no answer and
-# 3.2 MiB got 413 (production, 2026-11-15). Uploaded files can't be used:
-# /inference/query refuses `fil_` uids and filenames alike on production.
+# Inline media (base64 / data URIs) count toward the request body, which is
+# capped at 2 MiB (413 above it). Upload anything bigger and send its `fil_` uid
+# (production, 2026-12-29).
 INLINE_LIMIT_BYTES = 1_800_000
-# Whole request body: 2 MiB is the server's cap (2.1 MiB hung, 3.2 MiB got 413).
+# Whole request body: 2 MiB is the server's cap.
 BODY_LIMIT_BYTES = 2_000_000
 
 
@@ -115,10 +114,8 @@ def read_base64(local_path: str | Path) -> str:
     if len(encoded) > INLINE_LIMIT_BYTES:
         sys.exit(
             f"{Path(local_path).name} is {len(encoded) / 1e6:.1f} MB as base64; inline "
-            f"request bodies over 2 MiB are refused (413) or hang, and uploads aren't "
-            "accepted. Shrink it first (e.g. ffmpeg -i in.mp4 -vf \"scale=448:-2,fps=4\" "
-            "-c:v libx264 -crf 28 -an small.mp4), or use the Direct Query API skill "
-            "(atai-newton-fusion-model), which takes uploaded files."
+            "request bodies over 2 MiB are refused (413). Upload it instead: "
+            "client.files.local.upload(path)[\"file_uid\"], and send that uid."
         )
     return encoded
 
@@ -167,8 +164,7 @@ def _post(client: ArchetypeAI, path: str, body: dict[str, Any]) -> tuple[dict[st
     if len(data) > BODY_LIMIT_BYTES:
         raise ValueError(
             f"Request body is {len(data) / 1e6:.1f} MB; the Inference API caps it at 2 MiB "
-            "(bigger bodies hang or get 413). Send fewer or smaller media, or use the Direct "
-            "Query API skill (atai-newton-fusion-model), which takes uploaded files."
+            "(413). Send fewer or smaller media, or upload them and send their `fil_` uids."
         )
     start_time = time.time()
     payload = client.requests_post(
@@ -194,8 +190,8 @@ def query(
     One `POST /inference/query`. Returns (answer, raw_json, elapsed_ms).
 
     The system turn goes in `system_prompt`; `instruction_prompt` is only
-    appended to the query text. `file_ids` takes a `base64:<mp4>` inline clip;
-    images and uploaded files are refused here (send images to chat()/respond()).
+    appended to the query text. `file_ids` takes images and clips, each as
+    `base64:<data>` or as the `fil_` uid of an uploaded file (filenames are refused).
     Extra sampling knobs (temperature,
     top_p, top_k, do_sample, repetition_penalty) pass through `**params`.
     """

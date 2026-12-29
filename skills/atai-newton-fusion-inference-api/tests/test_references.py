@@ -12,8 +12,6 @@ writing this skill for the Inference API:
   * Fusion without reasoning gets `/no_think` appended to the user text;
     C 2.6 never does. Whenever Fusion reasons (reasoning mode, or any
     text-only request) the budget is >= 4096 and `repetition_penalty` is set.
-  * There is no upload helper: production refuses uploaded files on
-    /inference/query, so media always go inline.
   * Inline payloads over the limit are refused before sending.
   * `split_thinking` strips a closed <think> block and raises on an
     unclosed one; `extract_text` handles all three response shapes.
@@ -30,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -56,7 +53,7 @@ RESPONSES_REPLY = {"output": [{"type": "message", "content": [{"type": "output_t
 def _capturing_post(payload: dict, store: dict):
     """Fake ArchetypeAI.requests_post that records its args and returns `payload`."""
 
-    def _requests_post(self, api_endpoint, data_payload, additional_headers={}):
+    def _requests_post(self, api_endpoint, data_payload, additional_headers={}, idempotent=False):
         store.update(url=api_endpoint, json=json.loads(data_payload))
         return payload
 
@@ -252,13 +249,6 @@ class TestExtractText(unittest.TestCase):
 
     def test_empty_payload(self):
         self.assertEqual(_common.extract_text({}), "")
-
-
-class TestNoUploads(unittest.TestCase):
-    def test_no_upload_helper(self):
-        # Production's /inference/query refuses fil_ uids and filenames; the skill
-        # must not offer a path that fails there.
-        self.assertFalse(hasattr(_common, "upload_file"))
 
 
 class TestInlinePayloads(unittest.TestCase):
