@@ -38,7 +38,7 @@ During the move from the Direct Query API to the Inference API, there are two Om
 
 The two versions' embeddings aren't comparable, so pick one per project. When this skill doesn't fit — current limitations as of November 15, 2026, on production — see [Migrating Omega from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-omega-from-direct-query#current-limitations): no Omega 1.4, one window length per session, 16 open sessions per model, and sessions that can end at any time.
 
-**Accounts:** the free trial (`try.archetypeai.app/api`) and production both serve `omega-embedding`, sessions and the session-less `/inference/query` alike (verified on the free trial, 2026-12-11). The free trial is performance-limited, so the latencies below are production figures.
+**Accounts:** the free trial (`try.archetypeai.app/api`) and production both serve `omega-embedding`, sessions and the session-less `/inference/query` alike (verified on the free trial, 2026-12-29). The free trial is performance-limited, so the latencies below are production figures.
 
 ## When to Apply
 
@@ -75,7 +75,7 @@ API_BASE="${ATAI_API_ENDPOINT%/}"; API_BASE="${API_BASE%/api}/api"
 const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
 ```
 
-All under `{API_BASE}`, with `Authorization: Bearer <API_KEY>` and `Content-Type: application/json`:
+All under `{API_BASE}`, with `Authorization: Bearer <API_KEY>`, `X-Atai-Client: agent_skills` and `Content-Type: application/json`:
 
 | Call | Request | Purpose |
 |---|---|---|
@@ -85,6 +85,68 @@ All under `{API_BASE}`, with `Authorization: Bearer <API_KEY>` and `Content-Type
 | Query without a session | `POST /inference/query` | Window fixed at 1024 |
 
 **Both `ATAI_API_KEY` and `ATAI_API_ENDPOINT` are required** — there is no default endpoint, so a wrong-deployment mistake fails loudly at startup.
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. It has no method for the Inference API yet, so send the calls above through its `requests_post`, which adds the headers and the retries:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")
+
+def post(path, body=None, **kwargs):
+    return client.requests_post(f"{API_BASE}{path}", data_payload=json.dumps(body) if body else b"",
+                                additional_headers={"Content-Type": "application/json"}, **kwargs)
+
+session = post("/inference/sessions", {"model": "omega-embedding", "values": {"window_size": 256, "step_size": 256}})["id"]
+try:
+    out = post(f"/inference/sessions/{session}/query", {
+        "model": "omega-embedding", "query": "",
+        "events": [{"type": "data.numeric_array", "event_data": {"contents": window}}],   # [channels x 256]
+    }, idempotent=True)["response"]
+    assert out["success"]
+    row = out["response"][0]
+    vectors = [row[i:i + 768] for i in range(0, len(row), 768)]                           # one per channel
+finally:
+    post(f"/inference/sessions/{session}/cancel")
+```
+
+- Pass `idempotent=True` on queries only: the client then also retries a dropped connection or a 5xx. A repeated query embeds the same window again; a repeated open could leave a second session open.
+- Errors raise `ApiError` with `status_code` and `code` (`session_not_running`, `session_limit_reached`, …), or `ApiConnectionError` when no answer came.
+
+**Any other language:** there is no official client. Send the HTTP calls in this file, with the three headers. From a server route in JavaScript:
+
+```js
+const post = async (path, body) => {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ATAI_API_KEY}`,
+      'X-Atai-Client': 'agent_skills',
+      'Content-Type': 'application/json',
+    },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
+
+const { id } = await post('/inference/sessions', {
+  model: 'omega-embedding', values: { window_size: 256, step_size: 256 },
+});
+const { response } = await post(`/inference/sessions/${id}/query`, {
+  model: 'omega-embedding', query: '',
+  events: [{ type: 'data.numeric_array', event_data: { contents: window } }],   // [channels x 256]
+});
+if (!response.success) throw new Error('window shorter than the session window_size?');
+const row = response.response[0];
+const vectors = Array.from({ length: row.length / 768 }, (_, c) => row.slice(c * 768, (c + 1) * 768));
+await post(`/inference/sessions/${id}/cancel`);
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back.
 
 ## Request Shape — all channels in one query
 
@@ -254,7 +316,8 @@ skills/atai-newton-omega-inference-api/
 │   ├── requirements.txt      ← runtime deps (pip install -r requirements.txt)
 │   └── .env.example          ← copy to .env and fill in
 └── tests/
-    └── test_references.py    ← network-free unit tests (python -m unittest)
+    ├── test_references.py    ← network-free unit tests (python -m unittest)
+    └── test_http_contract.py ← live check of the HTTP calls above (skipped unless ATAI_LIVE=1)
 ```
 
 The bearing sample data is shared with the Direct Query skill rather than copied: the scripts and tests read it from [`../atai-newton-omega-model/references/sample_data/`](../atai-newton-omega-model/references/sample_data/README.md) (healthy and degraded shot files, a held-out inference file with no label column, and its labels; the README there has the attribution).

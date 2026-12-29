@@ -51,7 +51,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
-import requests
+from archetypeai import ApiError
 
 from _common import TIME_COLUMNS, WINDOW, OmegaSession, banner, make_client, read_series, read_series_and_time, window_at
 
@@ -86,10 +86,10 @@ def _embed_resilient(session: OmegaSession, scaled_window, retries: int = 4):
     for attempt in range(retries):
         try:
             embeddings = session.embed(scaled_window)
-        except (requests.RequestException, ValueError) as error:
-            # ValueError is also how the client reports exhausted retries; any
-            # other ValueError (a bad window) is permanent.
-            if isinstance(error, ValueError) and "Request failed after" not in str(error):
+        except ApiError as error:
+            # No response, or a busy or failing server: worth another try. Any
+            # other status (a bad request) is permanent.
+            if error.status_code not in (None, 408, 429) and error.status_code < 500:
                 raise
             last_error = error
             time.sleep(1.5 * (attempt + 1))
