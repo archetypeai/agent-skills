@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fine-tune an Omega head on labelled sensor CSVs, run it, and score it.
 
-Stdlib only. Put ATAI_API_KEY and ATAI_API_ENDPOINT in ./.env, lay the data out as
+`pip install -r requirements.txt`, put ATAI_API_KEY and ATAI_API_ENDPOINT in ./.env, lay the data out as
 
     <data>/train/<class>/*.csv    training files       (fine-tune `training_files`)
     <data>/val/<class>/*.csv      validation files     (fine-tune `validation_files`)
@@ -30,7 +30,7 @@ import omega_ft as api
 
 def upload_split(data: Path, split: str) -> list[tuple[str, str]]:
     """Upload a split's CSVs (content-hashed names); return (file_id, class) pairs."""
-    pairs = [(api.upload_csv(p), c) for p, c in api.class_files(data, split)]
+    pairs = [(api.upload(p), c) for p, c in api.class_files(data, split)]
     st = api.load_state()
     api.save_state(classes_by_file={**st.get("classes_by_file", {}), **{f: c for f, c in pairs}})
     print(f"{split}: {len(pairs)} files uploaded ({', '.join(sorted({c for _, c in pairs}))})")
@@ -45,15 +45,15 @@ def cmd_train(a) -> None:
         columns = api.data_columns(api.class_files(a.data, a.train_split)[0][0])
         body = api.head_body(train, val, a.name, columns, window=a.window, step=a.step,
                              n_epochs=a.epochs, seed=a.seed)
-        job = api.request("POST", "/fine-tuning/jobs", body)
+        job = api.post("/fine-tuning/jobs", body)
         job_id = job["id"]
         api.save_state(ft_job_id=job_id, checkpoint_id=None, window=a.window, columns=columns,
                        val_files=val, n_classes=len({c for _, c in train}))
         print(f"fine-tune {job_id} ({job.get('status')}), base model "
               f"{job.get('base_model_tag')} ({job.get('base_model_id')})")
-    job = api.watch(f"/fine-tuning/jobs/{job_id}", api.FT_TERMINAL, interval=20)
-    if job.get("status") not in api.FT_SUCCESS:
-        sys.exit(f"fine-tune ended {job.get('status')}; the reason is in the events above")
+    job = api.watch(f"/fine-tuning/jobs/{job_id}", api.FT_TERMINAL, interval=20, feed="logs")
+    if not api.succeeded(job):
+        sys.exit(f"fine-tune ended {job.get('status')} ({job.get('outcome')}); the reason is in the log above")
     cks = api.list_all(f"/fine-tuning/jobs/{job_id}/checkpoints")
     for c in sorted(cks, key=lambda c: c.get("step", 0)):
         print(f"  {c['id']}  step={c.get('step')}  metrics={json.dumps(c.get('metrics'))}")
@@ -80,12 +80,12 @@ def cmd_infer(a) -> None:
         window = st.get("window") or a.window  # must equal the fine-tune's window
         body = api.inference_body([f for f, _ in test], val, ckpt, a.name, columns, window=window,
                                   step=a.step)
-        job_id = api.request("POST", "/batch/jobs", body)["id"]
+        job_id = api.post("/batch/jobs", body)["id"]
         api.save_state(infer_job_id=job_id)
         print(f"batch job {job_id}: {len(test)} files, head {ckpt}, window {window}")
     job = api.watch(f"/batch/jobs/{job_id}", api.BATCH_TERMINAL, interval=20)
-    if job.get("status") != "COMPLETED":
-        sys.exit(f"batch job ended {job.get('status')}")
+    if not api.succeeded(job):
+        sys.exit(f"batch job ended {job.get('status')} ({job.get('outcome')}); the reason is in the events above")
     events = api.list_all(f"/batch/jobs/{job_id}/events")
     if not any("fine-tuned" in (e.get("message") or "") for e in events):
         print("WARNING: no 'Loading fine-tuned configuration' event: the head may not have been used")
@@ -119,15 +119,15 @@ def cmd_status(a) -> None:
     job_id = a.job or api.load_state().get("ft_job_id")
     if not job_id:
         sys.exit("no fine-tune job in the state file")
-    job = api.request("GET", f"/fine-tuning/jobs/{job_id}")
-    print(json.dumps({k: job.get(k) for k in ("id", "status", "base_model_tag", "base_model_id")}, indent=1))
+    job = api.get(f"/fine-tuning/jobs/{job_id}")
+    print(json.dumps({k: job.get(k) for k in ("id", "status", "outcome", "base_model_tag", "base_model_id")}, indent=1))
 
 
 def cmd_cancel(a) -> None:
     job_id = a.job or api.load_state().get("ft_job_id")
     if not job_id:
         sys.exit("no fine-tune job in the state file")
-    print(api.request("POST", f"/fine-tuning/jobs/{job_id}/cancel").get("status"))
+    print(api.post(f"/fine-tuning/jobs/{job_id}/cancel").get("status"))
 
 
 def main() -> None:
@@ -164,8 +164,11 @@ def main() -> None:
         sub.add_parser(n).add_argument("--job")
 
     a = ap.parse_args()
-    {"train": cmd_train, "infer": cmd_infer, "score": cmd_score,
-     "status": cmd_status, "cancel": cmd_cancel}[a.cmd](a)
+    try:
+        {"train": cmd_train, "infer": cmd_infer, "score": cmd_score,
+         "status": cmd_status, "cancel": cmd_cancel}[a.cmd](a)
+    except api.ApiError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":
