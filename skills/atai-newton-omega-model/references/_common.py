@@ -94,6 +94,7 @@ def _embed_channel(
         f"{client.api_endpoint}/lens/query",
         data_payload=json.dumps(body),
         additional_headers={"Content-Type": "application/json"},
+        idempotent=True,  # a repeat only embeds the window again
     )
     embeddings, warnings = extract_embeddings(payload)
     # A single-channel response carries the vector flat; normalize the shape.
