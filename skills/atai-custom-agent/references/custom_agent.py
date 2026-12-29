@@ -3,7 +3,7 @@
 on Agent Lifecycle 2.0. Needs a Developer or Admin key in a project you can modify.
 
     python custom_agent.py registry                       # node keys + ports
-    python custom_agent.py registry OmegaEncoderNode      # one node: contract, config schema, defaults
+    python custom_agent.py registry OmegaEncoderNode      # one node: contract, config fields, defaults
     python custom_agent.py check my-agent.yaml            # every key and port exists on this platform
     python custom_agent.py create my-agent.yaml --key my-agent \
         --values '{"timestamp_column": "timestamp", "data_columns": ["a", "b"]}'
@@ -18,15 +18,19 @@ on Agent Lifecycle 2.0. Needs a Developer or Admin key in a project you can modi
     python custom_agent.py cleanup                        # stop/delete what this state file started
 
 State (project, blueprint, package, runs) goes to --state (default custom_agent_state.json),
-so each step picks up the IDs of the one before. Stdlib only; reads ATAI_API_KEY and
-ATAI_API_ENDPOINT from the environment or a .env file next to the script or in the cwd.
+so each step picks up the IDs of the one before. Runs on the official python client
+(`pip install -r requirements.txt`); reads ATAI_API_KEY and ATAI_API_ENDPOINT from the
+environment or a .env file next to the script or in the cwd.
 """
-import argparse, base64, csv, json, os, re, sys, time, urllib.error, urllib.request, uuid
+import argparse, base64, csv, json, os, re, sys, tempfile, time
+
+from archetypeai import ApiError, ArchetypeAI
 
 TERMINAL = ("completed", "failed", "cancelled")
+GONE = (400, 404, 409)                          # already ended, stopped or deleted
 
 
-# ---------------------------------------------------------------- environment + HTTP
+# ---------------------------------------------------------------- environment + client
 
 def load_env():
     for d in (os.getcwd(), os.path.dirname(os.path.abspath(__file__))):
@@ -40,37 +44,48 @@ def load_env():
     key, api = os.environ.get("ATAI_API_KEY"), os.environ.get("ATAI_API_ENDPOINT")
     if not key or not api:
         sys.exit("set ATAI_API_KEY and ATAI_API_ENDPOINT (e.g. https://platform.u1.archetypeai.app/api)")
-    return key, api.rstrip("/")
+    return key, re.sub(r"(/api|/v\d+(\.\d+)*)$", "", api.rstrip("/"))
 
 
-KEY, API = None, None
+ROOT, CLIENT = None, None
 
 
-def call(method, path, body=None, *, url=None, raw=False, ok=(), headers=None, data=None):
-    """One API call. Raises SystemExit with the platform's error unless its status is in `ok`."""
-    h = {"Authorization": f"Bearer {KEY}"}
-    if body is not None:
-        data, h["Content-Type"] = json.dumps(body).encode(), "application/json"
-    h.update(headers or {})
-    req = urllib.request.Request(url or API + path, method=method, data=data, headers=h)
-    try:
-        with urllib.request.urlopen(req, timeout=600) as r:
-            out = r.read()
-            return out if raw else json.loads(out or b"{}")
-    except urllib.error.HTTPError as e:
-        text = e.read().decode(errors="replace")
-        if e.code in ok:
-            return {"_status": e.code, **(json.loads(text) if text.startswith("{") else {"text": text})}
-        sys.exit(f"{method} {path or url} -> {e.code}: {text[:800]}")
+def connect():
+    """The official client, tagged `agent_skills` so the platform attributes these calls to the skills."""
+    global ROOT, CLIENT
+    key, ROOT = load_env()
+    CLIENT = ArchetypeAI(key, api_endpoint=f"{ROOT}/api", client="agent_skills", request_timeout_sec=600)
 
 
-def wait(path, waiting, every=10, timeout=3600):
-    t0, obj = time.time(), call("GET", path)
+def agents():
+    return CLIENT.agents
+
+
+def call(fn, *args, ok=(), idempotent=False, what=None, **kwargs):
+    """fn(...), a client method, through outages of up to 10 minutes. Exits with the platform's error,
+    unless its status is in `ok`: then None. A create that may have been applied is never sent again."""
+    delay, waited = 5, 0
+    while True:
+        try:
+            return fn(*args, **kwargs)
+        except ApiError as e:
+            if e.status_code in ok:
+                return None
+            outage = e.status_code in (None, 502, 503, 504)
+            if not outage or waited >= 600 or (e.may_have_succeeded and not idempotent):
+                sys.exit(f"{what or fn.__qualname__} refused ({e.status_code}): {str(e)[:1200]}")
+            log(f"{fn.__qualname__} unavailable ({str(e)[:120]}); retrying in {delay}s")
+        time.sleep(delay)
+        waited, delay = waited + delay, min(delay * 2, 60)
+
+
+def wait(get, obj_id, waiting, every=10, timeout=3600):
+    t0, obj = time.time(), call(get, obj_id)
     while obj.get("status") in waiting:
         if time.time() - t0 > timeout:
-            sys.exit(f"{path} still {obj['status']} after {timeout}s")
+            sys.exit(f"{obj_id} still {obj['status']} after {timeout}s")
         time.sleep(every)
-        obj = call("GET", path)
+        obj = call(get, obj_id)
     return obj
 
 
@@ -92,7 +107,7 @@ class State(dict):
 # ---------------------------------------------------------------- registry + local check
 
 def registry():
-    reg = call("GET", "/agents/nodes/registry")
+    reg = call(agents().get_node_registry)
     return {n["key"]: n for n in reg.get("nodes", []) + reg.get("connectors", [])}
 
 
@@ -163,13 +178,13 @@ def check(text, reg):
     return nodes, edges, problems
 
 
-
 def config_port_names(listing):
     """`emb, feat, { name: raw, enabled: ... }` -> ['emb', 'feat', 'raw']"""
     listing = re.sub(r"\$\{[^}]*\}", "", listing)
     names = re.findall(r"name:\s*([\w-]+)", listing)
     plain = re.sub(r"\{[^}]*\}", "", listing)
     return names + [p.strip() for p in plain.split(",") if p.strip()]
+
 
 def cmd_check(a):
     text = open(a.blueprint).read()
@@ -191,64 +206,57 @@ def cmd_create(a, st):
     if a.project:
         st["project"] = a.project
     if "project" not in st:
-        st["project"] = call("POST", "/projects", {"name": a.project_name, "description": "custom agents"})["id"]
+        st["project"] = call(CLIENT.projects.create, a.project_name, "custom agents")["id"]
         st.save()
     log(f"project {st['project']}")
     template_key = f"{a.key}-template" if a.values else a.key
-    r = call("POST", "/agents/blueprints", {"blueprint_key": template_key, "project_id": st["project"],
-                                             "yaml_document": text}, ok=(400, 403, 409))
-    if "_status" in r:
-        sys.exit(f"create refused ({r['_status']}): {json.dumps(r.get('errors') or r)[:1200]}")
-    st["template_blueprint" if a.values else "blueprint"] = r["id"]
+    try:
+        bp = call(agents().blueprints.create, template_key, yaml_document=text, project_id=st["project"], what="create")["id"]
+    except SystemExit as e:
+        if "capability_locked" in str(e):
+            sys.exit(f"{e}\nThe free trial can't create blueprints, and a graph of your own has no other route: use a "
+                     "full account, or copy one of the platform's agents with your values (POST /agents/blueprints/{key}/copy).")
+        raise
+    st["template_blueprint" if a.values else "blueprint"] = bp
     st.save()
-    log(f"blueprint {template_key} {r['id']}")
+    log(f"blueprint {template_key} {bp}")
     if a.values:
         # A package carries no values: pin them on a copy, and package the copy.
-        r = call("POST", f"/agents/blueprints/{r['id']}/copy", {
-            "project_id": st["project"], "blueprint_key": a.key,
-            "overrides": {"values": json.loads(a.values)}}, ok=(400, 409))
-        if "_status" in r:
-            sys.exit(f"copy refused ({r['_status']}): {json.dumps(r.get('errors') or r)[:1200]}")
-        st["blueprint"] = r["id"]
+        st["blueprint"] = call(agents().blueprints.copy, bp, st["project"], a.key,
+                               overrides={"values": json.loads(a.values)}, what="copy")["id"]
         st.save()
-        log(f"blueprint {a.key} {r['id']} (values pinned)")
+        log(f"blueprint {a.key} {st['blueprint']} (values pinned)")
     if not a.no_package:
-        r = call("POST", "/agents/packages", {"blueprint_ids": [st["blueprint"]],
-                                              "target": {"kind": "platform"}, "name": a.key})
-        st["package"] = r["id"]
-        st.save()
-        log(f"package {r['id']}")
+        package(st, a.key)
+
+
+def package(st, name):
+    st["package"] = call(agents().packages.create, st["blueprint"], name=name)["id"]
+    st.pop("batch_deployment", None)
+    st.save()
+    log(f"package {st['package']}")
 
 
 # ---------------------------------------------------------------- upload
 
-def upload(path, kind):
-    """CSV: initiate -> PUT presigned URL -> complete; the file is then referenced by its name.
-    Video: multipart POST /files. File names must be unique in the org, so add a timestamp."""
-    base, ext = os.path.splitext(os.path.basename(path))
-    name = f"{base}_{time.strftime('%Y%m%d%H%M%S')}{ext}"
-    body = open(path, "rb").read()
-    if kind == "csv":
-        u = call("POST", "/files/uploads/initiate", {"filename": name, "file_type": "text/csv", "num_bytes": len(body)})
-        req = urllib.request.Request(u["parts"][0]["url"], method="PUT", data=body)
-        with urllib.request.urlopen(req, timeout=600) as r:
-            etag = r.headers["ETag"]
-        call("POST", f"/files/uploads/{u['upload_id']}/complete",
-             {"parts": [{"part_number": 1, "part_token": etag}]})
-        return name, name
-    boundary = uuid.uuid4().hex
-    data = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
-            f"Content-Type: video/mp4\r\n\r\n").encode() + body + f"\r\n--{boundary}--\r\n".encode()
-    r = call("POST", "/files", data=data, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+def upload(path, name):
+    """Upload a file as `name`; returns the file_id, which sessions and examples reference. File ids are
+    file names, so a name used twice replaces the first file: callers add a timestamp. The client uploads
+    under the path's own name, so another name goes through a link."""
+    with tempfile.TemporaryDirectory() as d:
+        link = os.path.join(d, name)
+        os.symlink(os.path.abspath(path), link)
+        r = call(CLIENT.files.local.upload, link, idempotent=True, what=f"upload {path}")
     if not r.get("is_valid", True):
-        sys.exit(f"upload refused: {json.dumps(r)[:400]}")
-    return r["file_id"], r.get("file_uid")
+        sys.exit(f"upload {path} refused: {json.dumps(r)[:400]}")
+    return r["file_id"]
 
 
 # ---------------------------------------------------------------- batch
 
 def job_errors(job):
-    ev = call("GET", f"/batch/jobs/{job}/events?limit=100", ok=(404,))
+    # the client has no method for batch jobs: its own request helper sends the call
+    ev = call(agents().requests_get, f"{ROOT}/api/batch/jobs/{job}/events", params={"limit": 100}, ok=(404,)) or {}
     return [e for e in ev.get("data") or [] if e.get("level") == "ERROR"], ev.get("data") or []
 
 
@@ -286,18 +294,19 @@ def cmd_batch(a, st):
     if kind == "csv":
         check_timestamps(a.input)
     if "batch_deployment" not in st or a.new_deployment:
-        st["batch_deployment"] = call("POST", "/agents/deployments", {"package_id": pkg, "kind": "batch"})["id"]
+        st["batch_deployment"] = call(agents().deployments.create, pkg, kind="batch")["id"]
         st.save()
-    wait(f"/agents/deployments/{st['batch_deployment']}", ("deploying",), every=5)
-    file_id, _ = upload(a.input, kind)
-    ses = call("POST", "/agents/sessions", {"deployment_id": st["batch_deployment"],
-                                            "connectors": {"source": [{"type": "file", "id": file_id, "format": kind}]}})["id"]
+    wait(agents().deployments.get, st["batch_deployment"], ("deploying",), every=5)
+    base, ext = os.path.splitext(os.path.basename(a.input))
+    file_id = upload(a.input, f"{base}_{time.strftime('%Y%m%d%H%M%S')}{ext}")
+    ses = call(agents().sessions.create, st["batch_deployment"],
+               source=[{"type": "file", "id": file_id, "format": kind}])["id"]
     st.setdefault("sessions", []).append(ses)
     st.save()
     log(f"batch deployment {st['batch_deployment']} session {ses} on {file_id}")
     t0, status, job = time.time(), None, None
     while True:
-        s = call("GET", f"/agents/sessions/{ses}")
+        s = call(agents().sessions.get, ses)
         status, job = s["status"], s.get("job_id") or job
         if status in TERMINAL:
             break
@@ -317,14 +326,13 @@ def cmd_batch(a, st):
             for e in reversed(job_errors(job)[1][:25]):
                 print(f"   {e.get('level'):7} {e.get('message')}")
         if status not in TERMINAL:
-            call("POST", f"/agents/sessions/{ses}/cancel", {}, ok=(400, 404, 409))
+            call(agents().sessions.cancel, ses, ok=GONE, idempotent=True)
             log("session cancelled")
         sys.exit(1)
     os.makedirs(a.out, exist_ok=True)
-    root = API[:-4] if API.endswith("/api") else API
-    for r in call("GET", f"/agents/sessions/{ses}/results")["data"]:
+    for r in call(agents().sessions.get_results, ses)["data"]:
         d = r["data"]
-        body = call("GET", None, url=root + d["ref"], raw=True)   # ref is a root path
+        body = call(CLIENT.files.local.requests_download, ROOT + d["ref"]).content   # ref is a root path
         path = os.path.join(a.out, d.get("filename") or os.path.basename(d["ref"]))
         open(path, "wb").write(body)
         log(f"output {path} ({len(body)} bytes)")
@@ -341,28 +349,38 @@ def serving(st, pkg, fn):
     srv = {}
     try:
         t0 = time.time()
-        srv["deployment"] = call("POST", "/agents/deployments", {"package_id": pkg, "kind": "serving"})["id"]
-        d = wait(f"/agents/deployments/{srv['deployment']}", ("deploying",), every=5, timeout=3600)
+        srv["deployment"] = call(agents().deployments.create, pkg, kind="serving")["id"]
+        d = wait(agents().deployments.get, srv["deployment"], ("deploying",), every=5, timeout=3600)
         log(f"serving deployment {srv['deployment']} {d['status']} after {time.time() - t0:.0f}s {d.get('error') or ''}")
         if d["status"] != "ready":
             sys.exit(1)
-        srv["session"] = call("POST", "/agents/sessions", {"deployment_id": srv["deployment"]})["id"]
-        s = wait(f"/agents/sessions/{srv['session']}", ("pending",), every=5)
+        srv["session"] = call(agents().sessions.create, srv["deployment"])["id"]
+        s = wait(agents().sessions.get, srv["session"], ("pending",), every=5)
         log(f"session {srv['session']} {s['status']}")
         if s["status"] != "running":
             sys.exit(1)
         return fn(srv["session"])
     finally:
         if srv.get("session"):
-            call("POST", f"/agents/sessions/{srv['session']}/cancel", {}, ok=(400, 404, 409))
-            call("DELETE", f"/agents/sessions/{srv['session']}", ok=(400, 404, 409))
+            end_session(srv["session"])
         if srv.get("deployment"):
-            d = call("GET", f"/agents/deployments/{srv['deployment']}")
-            if d["status"] not in ("stopped", "failed"):
-                call("POST", f"/agents/deployments/{srv['deployment']}/stop", {}, ok=(400, 404, 409))
-                wait(f"/agents/deployments/{srv['deployment']}", ("ready", "stopping"), every=5)
-            call("DELETE", f"/agents/deployments/{srv['deployment']}", ok=(400, 404, 409))
+            end_deployment(srv["deployment"])
             log("serving session and deployment removed")
+
+
+def end_session(ses):
+    s = call(agents().sessions.get, ses, ok=(404,))
+    if s and s["status"] not in TERMINAL:
+        call(agents().sessions.cancel, ses, ok=GONE, idempotent=True)
+    call(agents().sessions.delete, ses, ok=GONE, idempotent=True)
+
+
+def end_deployment(dpl):
+    d = call(agents().deployments.get, dpl, ok=(404,))
+    if d and d["status"] not in ("stopped", "failed"):
+        call(agents().deployments.stop, dpl, ok=GONE, idempotent=True)
+        wait(agents().deployments.get, dpl, ("ready", "stopping"), every=5)
+    call(agents().deployments.delete, dpl, ok=GONE, idempotent=True)
 
 
 def cmd_serve_records(a, st):
@@ -381,7 +399,7 @@ def cmd_serve_records(a, st):
             body = {"query": "", "events": [{"type": "data.numeric_array",
                                              "event_data": {"contents": [ch[lo:lo + a.window] for ch in data]}}]}
             t = time.time()
-            ans = call("POST", f"/agents/sessions/{ses}/query", body)
+            ans = call(agents().sessions.query, ses, body)
             lat.append(time.time() - t)
             out.append((ans.get("response") or {}).get("data"))
         lat.sort()
@@ -403,7 +421,7 @@ def cmd_serve_video(a, st):
 
     def run(ses):
         t = time.time()
-        ans = call("POST", f"/agents/sessions/{ses}/query", {"query": a.prompt, "file_ids": [f"base64:{b64}"]})
+        ans = call(agents().sessions.query, ses, {"query": a.prompt, "file_ids": [f"base64:{b64}"]})
         log(f"answered in {time.time() - t:.1f}s")
         return ans
 
@@ -417,21 +435,6 @@ def cmd_serve_video(a, st):
 # Only for a trainable graph: a head with fittable state (AnomalyDetectorNode, ClassifierNode,
 # MultiheadClassifierNode, OutlierDetectorNode) and a `metrics:` section naming what to score.
 
-def upload_file(path, prefix):
-    """Multipart POST /files (CSV or video); returns the file_id that examples reference."""
-    name = f"{prefix}_{os.path.basename(path)}"
-    boundary = uuid.uuid4().hex
-    ctype = "video/mp4" if path.lower().endswith(".mp4") else "text/csv"
-    with open(path, "rb") as f:
-        payload = f.read()
-    data = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
-            f"Content-Type: {ctype}\r\n\r\n").encode() + payload + f"\r\n--{boundary}--\r\n".encode()
-    r = call("POST", "/files", data=data, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    if not r.get("is_valid", True):
-        sys.exit(f"upload {path} refused: {json.dumps(r)[:400]}")
-    return r["file_id"]
-
-
 def role_files(st, roles, role):
     """Upload every CSV in <roles>/<role>/ once; names get a stamp (file names are unique per org)."""
     files = st.setdefault("files", {})
@@ -441,7 +444,7 @@ def role_files(st, roles, role):
         if fn.endswith(".csv"):
             k = f"{role}/{fn}"
             if k not in files:
-                files[k] = upload_file(os.path.join(roles, role, fn), f"{stamp}_{role}")
+                files[k] = upload(os.path.join(roles, role, fn), f"{stamp}_{role}_{fn}")
                 st.save()
             out.append((fn, files[k]))
     return out
@@ -452,10 +455,10 @@ def examples(pairs, ground_truth):
             for n, f in pairs]
 
 
-def wait_job(path, label, every=30, timeout=4 * 3600):
+def wait_job(get, obj_id, label, every=30, timeout=4 * 3600):
     t0 = time.time()
     while True:
-        obj = call("GET", path)
+        obj = call(get, obj_id)
         if obj["status"] in TERMINAL:
             return obj
         if time.time() - t0 > timeout:
@@ -489,21 +492,17 @@ def cmd_optimize(a, st):
     bp = a.blueprint or st.get("template_blueprint") or st.get("blueprint") or sys.exit("no blueprint: run create")
     gt = spec["ground_truth"]
     if "optimization" not in st:
-        body = {"name": spec.get("name", "custom agent optimization"), "blueprint_id": bp,
-                "primary": spec["primary"], "overrides": {"values": values},
-                "search_space": {"parameters": spec.get("search_space", {})},
-                "budget": {"max_trials": spec.get("max_trials", 4)},
-                "training_examples": examples(role_files(st, a.roles, "library"), gt["training"]),
-                "validation_examples": examples(role_files(st, a.roles, "validation"), gt["scored"])}
-        r = call("POST", "/agents/optimizations", body, ok=(400, 409, 422))
-        if "_status" in r:
-            sys.exit(f"optimization refused ({r['_status']}): {json.dumps(r.get('errors') or r)[:1200]}")
-        st["optimization"] = r["id"]
+        st["optimization"] = call(
+            agents().optimizations.create, bp, objective=None, primary=spec["primary"],
+            name=spec.get("name", "custom agent optimization"), max_trials=spec.get("max_trials", 4),
+            overrides={"values": values}, search_space={"parameters": spec.get("search_space", {})},
+            training_examples=examples(role_files(st, a.roles, "library"), gt["training"]),
+            validation_examples=examples(role_files(st, a.roles, "validation"), gt["scored"]), what="optimization")["id"]
         st.save()
     opt_id = st["optimization"]
     log(f"optimization {opt_id}")
-    opt = wait_job(f"/agents/optimizations/{opt_id}", "optimization")
-    trials = call("GET", f"/agents/optimizations/{opt_id}/trials?limit=100").get("data", [])
+    opt = wait_job(agents().optimizations.get, opt_id, "optimization")
+    trials = call(agents().optimizations.list_trials, opt_id, limit=100)["data"]
     target = spec["primary"].split(".")[0]
     for t in sorted(trials, key=lambda t: t.get("objective_value") or -1, reverse=True):
         log(f"  {t['id']} {t['status']} {json.dumps((t.get('trial_values') or {}).get('values'))} "
@@ -519,25 +518,19 @@ def cmd_promote(a, st):
     """Promote a trial (default: the best completed one) to a blueprint that pins its values and
     carries the fitted head as a registry artifact; then package it."""
     opt_id = st.get("optimization") or sys.exit("no optimization: run optimize")
-    trials = call("GET", f"/agents/optimizations/{opt_id}/trials?limit=100").get("data", [])
+    trials = call(agents().optimizations.list_trials, opt_id, limit=100)["data"]
     done = [t for t in trials if t["status"] == "completed"]
     best = next((t for t in done if t["id"] == a.trial), None) if a.trial else \
         max(done, key=lambda t: t.get("objective_value") or -1, default=None)
     if not best:
         sys.exit("no completed trial to promote")
-    r = call("POST", f"/agents/optimizations/{opt_id}/trials/{best['id']}/promote",
-             {"name": a.name or f"{a.key} (promoted)", "blueprint_key": a.key}, ok=(400, 403, 409))
-    if "_status" in r:
-        sys.exit(f"promote refused ({r['_status']}): {json.dumps(r.get('errors') or r)[:1200]}")
+    r = call(agents().optimizations.promote_trial, opt_id, best["id"], blueprint_key=a.key,
+             name=a.name or f"{a.key} (promoted)", what="promote")
     st.update(best_trial=best["id"], promoted=r["id"], blueprint=r["id"])
     st.save()
     log(f"promoted {best['id']} (objective {best.get('objective_value')}) -> {a.key} {r['id']}")
     if not a.no_package:
-        st["package"] = call("POST", "/agents/packages", {"blueprint_ids": [r["id"]],
-                                                         "target": {"kind": "platform"}, "name": a.key})["id"]
-        st.pop("batch_deployment", None)
-        st.save()
-        log(f"package {st['package']}")
+        package(st, a.key)
 
 
 def cmd_eval(a, st):
@@ -545,12 +538,10 @@ def cmd_eval(a, st):
     spec, _ = load_spec(a)
     bp = st.get("promoted") or sys.exit("no promoted blueprint: run promote")
     if "eval" not in st:
-        body = {"name": spec.get("name", "custom agent") + " test", "blueprint_id": bp,
-                "examples": examples(role_files(st, a.roles, "test"), spec["ground_truth"]["scored"]),
-                "emit_predictions": True}
-        st["eval"] = call("POST", "/agents/evals", body)["id"]
+        st["eval"] = call(agents().evals.create, bp, examples(role_files(st, a.roles, "test"), spec["ground_truth"]["scored"]),
+                          name=spec.get("name", "custom agent") + " test", emit_predictions=True)["id"]
         st.save()
-    ev = wait_job(f"/agents/evals/{st['eval']}", "eval")
+    ev = wait_job(agents().evals.get, st["eval"], "eval")
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "eval.json"), "w") as f:
         json.dump(ev, f, indent=1)
@@ -561,20 +552,23 @@ def cmd_eval(a, st):
 # ---------------------------------------------------------------- cleanup
 
 def cmd_cleanup(a, st):
-    for ses in st.get("sessions", []):
-        s = call("GET", f"/agents/sessions/{ses}", ok=(404,))
-        if s.get("status") not in TERMINAL + (None,):
-            call("POST", f"/agents/sessions/{ses}/cancel", {}, ok=(400, 404, 409))
-    if st.get("batch_deployment"):
-        call("POST", f"/agents/deployments/{st['batch_deployment']}/stop", {}, ok=(400, 404, 409))
-        log(f"batch deployment {st['batch_deployment']} stopped")
-    if a.packages and st.get("package"):
-        call("DELETE", f"/agents/packages/{st['package']}", ok=(400, 404, 409))
-        log(f"package {st['package']} deleted")
+    for ses in list(st.get("sessions", [])):
+        end_session(ses)
+        st["sessions"].remove(ses)
+        st.save()
+        log(f"session {ses} deleted")
+    for key, end in (("batch_deployment", end_deployment), ("package", end_package)):
+        if st.get(key) and (key != "package" or a.packages):
+            end(st[key])
+            log(f"{key.replace('_', ' ')} {st.pop(key)} deleted")
+            st.save()
+
+
+def end_package(pkg):
+    call(agents().packages.delete, pkg, ok=(404,), idempotent=True)
 
 
 def main():
-    global KEY, API
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--state", default="custom_agent_state.json")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -602,7 +596,7 @@ def main():
     s.add_argument("--out", default="results")
     s = sub.add_parser("cleanup"); s.add_argument("--packages", action="store_true", help="also delete the package")
     a = p.parse_args()
-    KEY, API = load_env()
+    connect()
     st = State(a.state)
     {"registry": lambda: cmd_registry(a), "check": lambda: cmd_check(a), "create": lambda: cmd_create(a, st),
      "batch": lambda: cmd_batch(a, st), "serve-records": lambda: cmd_serve_records(a, st),
