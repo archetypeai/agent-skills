@@ -354,6 +354,32 @@ def trial_values(trial):
     return {**tv.get("fitting", {}), **tv.get("values", {})}
 
 
+def derive_blueprint(source_id, values, key, name, log=print):
+    """A new blueprint: `source_id`'s document with `values` changed, in its project, on the same
+    fitted detector, in seconds. Only for values the fit doesn't read. (A copy with the same
+    override is refused.) It takes a developer or admin key; None where creating is refused
+    (403, as on the free trial), so the caller refits instead. One already under `key` is reused."""
+    source = patient(agents().blueprints.get, source_id)
+    doc = {k: v for k, v in source["document"].items() if k != "blueprint_id"}
+    doc.update(values={**doc["values"], **values}, name=name, description=f"{source['blueprint_key']} with {values}")
+    found = [b for b in list_all(agents().blueprints.list, project_id=source["project_id"], key=key)
+             if b["blueprint_key"] == key]
+    if found:
+        made = patient(agents().blueprints.get, found[0]["id"])
+        if any(made["document"][k] != doc[k] for k in ("models", "values")):
+            sys.exit(f"{key} ({made['id']}) has another model or other values: delete it to make it again")
+        return {"id": made["id"], "key": key}
+    try:
+        made = patient(agents().blueprints.create, key, document=doc, project_id=source["project_id"])
+    except ApiError as e:
+        if e.status_code != 403:
+            raise
+        log(f"creating a blueprint is refused here, refitting instead: {str(e)[:200]}")
+        return None
+    log(f"created {key} ({made['id']}) from {source['blueprint_key']}: {values}")
+    return {"id": made["id"], "key": key}
+
+
 def report_anomaly(report):
     """Macro-F1, anomaly F1, recall, precision, the confusion matrix and the windows scored, from a
     trial's or eval's metrics_report (target `anomaly`; class_names come back alphabetical)."""

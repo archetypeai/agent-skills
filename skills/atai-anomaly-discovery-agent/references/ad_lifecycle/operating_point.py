@@ -19,9 +19,10 @@ for a false-alarm budget, pinned in the agent.
    setting: the agent labels each window on its own, and whatever reads its labels counts them.
 3. Pin it. `predicted_label` comes from the blueprint's threshold unless a session sets its own in
    `values`, and an eval and a package take none. So that the test, the delivery and every later
-   session share one threshold, a 1-trial optimization pins every value of the trial with the chosen
-   threshold, on the same files, and its trial is promoted. The detector is refitted on the same
-   data: the scores are the same, only the labels move.
+   session share one threshold, a new blueprint is created from the promoted one's document with
+   the chosen threshold, on the same detector: the scores are the same, only the labels move. The
+   free trial can't create blueprints: there a 1-trial optimization pins every value of the trial
+   with the threshold, on the same files, and its trial is promoted (a refit, the same scores).
 4. Check: run the new blueprint on the calibration file and compare with the calibration run: the same
    scores, and every label `anomaly` exactly when the score is over the threshold.
 
@@ -41,8 +42,8 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_api import (agents, check_auth, deploy, deployment, deployment_ready, list_trials,  # noqa: E402
-                       load_dotenv, open_session, patient, ready_package, report_anomaly, root, same_deployment,
+from atai_api import (agents, check_auth, deploy, deployment, deployment_ready, derive_blueprint,  # noqa: E402
+                       list_trials, load_dotenv, open_session, patient, ready_package, report_anomaly, root, same_deployment,
                        upload_all, upload_file, wait)
 from common import base_blueprint, base_values, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 from deliver import TRIAL, download, poll, trial_max_windows  # noqa: E402
@@ -213,8 +214,14 @@ def main(argv=None):
     state.update(chosen)
     save()
 
-    # 3. pin it: a 1-trial refit of the trial's values at the threshold
-    if "optimization" not in state:
+    # 3. pin it: the promoted document at the threshold, or a 1-trial refit where creating is refused
+    if "blueprint" not in state and "optimization" not in state:
+        made = derive_blueprint(src_bp["id"], {"threshold": threshold}, f"{src_bp['key']}-t{threshold:g}".replace(".", "p"),
+                                f"{a.name} threshold {threshold:g}", log)
+        if made:
+            state["blueprint"] = {**src_bp, **made, "values": {**v, "threshold": threshold}}
+            save()
+    if "blueprint" not in state and "optimization" not in state:
         lib, val = role_paths(a.roles, m, "library"), role_paths(a.roles, m, "validation")
         ids = upload_all(lib + val, a.roles, cache_path(a.out), prefix=a.name, log=log)
         copy = base_blueprint(a.out, None, f"{a.name}-base", log=log)
