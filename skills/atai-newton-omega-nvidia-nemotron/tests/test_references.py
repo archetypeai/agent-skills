@@ -76,6 +76,9 @@ class OmegaSessionTest(unittest.TestCase):
         self.assertEqual(body["model"], "omega-embedding")
         self.assertEqual(len(body["events"][0]["event_data"]["contents"]), 2)
         self.assertTrue(cancel_call.args[0].endswith("/inference/sessions/s1/cancel"))
+        # Only the query may be sent twice: a repeated open could leave a second session behind.
+        self.assertTrue(query_call.kwargs["idempotent"])
+        self.assertFalse(open_call.kwargs["idempotent"])
 
     def test_reopens_ended_session_and_retries(self):
         from archetypeai.api_client import ApiError
