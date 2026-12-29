@@ -119,11 +119,12 @@ def make_client():
     return ArchetypeAI(api_key, api_endpoint=api_endpoint, client="agent_skills")
 
 
-def _post(client, path: str, body: dict) -> dict:
+def _post(client, path: str, body: dict, idempotent: bool = False) -> dict:
     return client.requests_post(
         f"{client.api_endpoint}{path}",
         data_payload=json.dumps(body),
         additional_headers={"Content-Type": "application/json"},
+        idempotent=idempotent,
     )
 
 
@@ -203,14 +204,15 @@ class OmegaSession:
         """
         from archetypeai.api_client import ApiError
 
+        # Embedding the same window twice is harmless, so the client may retry it.
         session_id = self.open()
         try:
-            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window))
+            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window), idempotent=True)
         except ApiError as error:
             if not {item.get("code") for item in (error.errors or [])} & SESSION_ENDED:
                 raise
             session_id = self.open(replace=session_id)
-            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window))
+            payload = _post(self.client, f"/inference/sessions/{session_id}/query", _query_body(window), idempotent=True)
         rows = _rows_from(payload, len(window))
         if len(rows) != 1:
             raise ValueError(f"expected one window, got {len(rows)}; slice the input to window_size")
