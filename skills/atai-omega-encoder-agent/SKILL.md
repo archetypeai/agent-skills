@@ -76,7 +76,7 @@ Worked example, the whole way, with a live app:
 | | |
 |---|---|
 | **Copy** `omega-embeddings` into a project | yes, with `overrides.values` (window, step, columns) |
-| **Register** a new blueprint | no: admin only (403) |
+| **Create** a new blueprint (`POST /api/agents/blueprints`) | yes on production, in your project (2026-12-29); not on the free trial (403 `capability_locked`). This skill doesn't need it: it copies |
 | **Package, batch deployment, batch sessions** | yes. A batch session **refuses** `values` (`422 values_not_supported`): set the window on the copy |
 | **Serving deployment, serving sessions, `/query`** | yes. A serving session **takes** `values`: `window_size`, `step_size` (and the source's columns) for that session only |
 | **Optimizations, Evals** on `omega-embeddings` | no: it has no trainable node or metrics ("no metrics schema"); choose settings client-side, as below |
