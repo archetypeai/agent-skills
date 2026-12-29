@@ -36,7 +36,7 @@ Managed end-to-end pipelines — upload an input, run a platform blueprint, poll
 
 ### Models
 
-**Direct Query API** — one stateless `POST /api/lens/query` per request, for when you want control over the pipeline or the raw vectors to build on. Pick the model by the data: numeric time-series (sensor CSVs) → `atai-newton-omega-model`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-model`.
+**Direct Query API (deprecated)** — one stateless `POST /api/lens/query` per request. The endpoint still works but [will be removed](https://docs.archetypeai.app/api-reference/query): start new work on the Inference API below, and use these skills for existing apps. Pick the model by the data: numeric time-series (sensor CSVs) → `atai-newton-omega-model`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-model`.
 
 | Skill | Description |
 |-------|-------------|
@@ -173,7 +173,7 @@ cp -r skills/* your-project/.claude/skills/
 /atai-task-verification-agent                       # Recording + SOP -> per-step PASSED / FAILED / MISSING
 /atai-custom-agent                                  # Your own blueprint from existing agent nodes (Developer or Admin key)
 
-# Models — Direct Query API
+# Models — Direct Query API (deprecated)
 /atai-newton-omega-model-data-prep                  # Clean / split / featurize time-series before the Omega model
 /atai-newton-omega-model                            # Omega time-series embeddings + client-side KNN via /query
 /atai-newton-fusion-model                           # Multimodal (text/image/video) queries on the C 2.6 fusion model
@@ -199,7 +199,7 @@ cp -r skills/* your-project/.claude/skills/
 
 Two API surfaces, one per skill family.
 
-**Models — the Direct Query API.** One stateless POST to `/api/lens/query` per request: no session lifecycle, no batch jobs, no SSE plumbing.
+**Models — the Direct Query API (deprecated).** One stateless POST to `/api/lens/query` per request: no session lifecycle, no batch jobs, no SSE plumbing.
 
 ```
 Text:          POST /api/lens/query ───────────────────────────────► response
@@ -270,7 +270,7 @@ const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '
 
 **A wrong prefix is the most common way to lose a run, because it says nothing:** a 404 comes back with an empty body, which the client raises as `ApiError: {}` — no status, no URL, no message. To tell a wrong path from a wrong key, repeat the call **without the auth header**: 404 means the route isn't registered, 401 means it exists and your key or scope is the problem.
 
-Note that `/api/query` is not a route. The Direct Query API keeps its `lens/` namespace at `/api/lens/query` — that is the current path, not a deprecated one. The python client deprecates the `client.lens` *accessor* in favour of `client.agents` for agent workflows; the HTTP route is unaffected.
+Note that `/api/query` is not a route. The Direct Query API keeps its `lens/` namespace at `/api/lens/query` — that is its only path, and it is deprecated since platform 2.0.1 in favour of `/api/inference/query`. The python client separately deprecates the `client.lens` *accessor* in favour of `client.agents` for agent workflows.
 
 ## License
 
