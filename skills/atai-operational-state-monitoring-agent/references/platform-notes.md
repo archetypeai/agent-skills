@@ -123,7 +123,10 @@ Why they exist:
   /agents/blueprints/osm/copy`); promoted blueprints, packages, deployments and sessions follow.
 - **A package carries no values.** What a later step needs is pinned at Optimize
   (`data_columns`, `timestamp_column`, `states`); an output such as `output_embeddings` needs
-  a blueprint of its own (a 1-trial optimization at the trial's point, promoted).
+  a blueprint of its own: created from the promoted document (without its `blueprint_id`)
+  with the value changed, it keeps the same `aar_…` classifier (a developer or admin key), where
+  a copy with the override is a 400. The free trial refuses the create (403): there it is a
+  1-trial optimization at the trial's point, promoted.
 - **A batch deployment is ready at once; a serving one in seconds,** and it holds a serving
   worker until stopped. A batch session over several files writes one output per file.
 - **Delete in order:** sessions, then the deployment (stopped), then the package; each holds

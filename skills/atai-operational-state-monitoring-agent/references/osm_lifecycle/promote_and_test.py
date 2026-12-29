@@ -26,7 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import agents, check_auth, list_trials, load_dotenv, report_f1, request, root, same_deployment, trial_setting, upload_all, wait  # noqa: E402
+from atai_api import agents, check_auth, list_trials, load_dotenv, patient, report_f1, root, same_deployment, trial_setting, upload_all, wait  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 
@@ -47,13 +47,12 @@ def best_trial(runs, trial_id=None):
 def promote(opt, trial, name, key=None):
     if trial.get("promoted_blueprint"):                             # promoted on an earlier, interrupted run
         # by id: a key registered in a project resolves only with ?project_id=
-        return request("GET", f"{agents()}/blueprints/{trial['promoted_blueprint']['id']}")
+        return patient(agents().blueprints.get, trial["promoted_blueprint"]["id"])
     w, st, k, metric, weights = trial_setting(trial)
-    url = f"{agents()}/optimizations/{opt}/trials/{trial['id']}/promote"
-    body = {"name": f"{name} OSM (w{w}, s{st}, {metric}, k{k}, {weights})",
-            "description": f"Promoted from {opt} / {trial['id']}: window {w}, step {st}, {metric}, k {k}, {weights}."}
     # the platform's key unless one is asked for: choosing it needs the admin role outside projects
-    bp = request("POST", url, body={**body, "blueprint_key": key} if key else body)
+    bp = patient(agents().optimizations.promote_trial, opt, trial["id"], blueprint_key=key,
+                 name=f"{name} OSM (w{w}, s{st}, {metric}, k{k}, {weights})",
+                 description=f"Promoted from {opt} / {trial['id']}: window {w}, step {st}, {metric}, k {k}, {weights}.")
     log(f"promoted {trial['id']} -> {bp['blueprint_key']} ({bp['id']})")
     return bp
 
@@ -107,13 +106,13 @@ def main():
     paths = role_paths(args.roles, manifest, "test")
     ids = upload_all(paths, args.roles, cache_path(args.out), prefix=args.name, jobs=args.upload_jobs, log=log)
     if "eval" not in state:
-        ev = request("POST", f"{agents()}/evals", body={
-            "blueprint_id": state["blueprint"]["id"], "name": f"{args.name} test {stamp()}", "emit_predictions": False,
-            "examples": [example(os.path.basename(p)[:-4], ids[p]) for p in paths]})
+        ev = patient(agents().evals.create, state["blueprint"]["id"],
+                     [example(os.path.basename(p)[:-4], ids[p]) for p in paths],
+                     name=f"{args.name} test {stamp()}", emit_predictions=False)
         state["eval"] = ev["id"]
         save()
         log(f"eval {ev['id']}: {len(paths)} test file(s)")
-    ev = wait(f"{agents()}/evals/{state['eval']}", state["eval"], every_s=60, log=log)
+    ev = wait(agents().evals.get, state["eval"], every_s=60, log=log)
     # the platform can report completed before the eval's metrics report is there: the
     # eval counts as completed here only once it is
     deadline = time.time() + REPORT_WAIT_S
@@ -121,7 +120,7 @@ def main():
         log(f"{state['eval']}: platform: completed; waiting for its metrics report")
     while ev["status"] == "completed" and not ev.get("metrics_report") and time.time() < deadline:
         time.sleep(30)
-        ev = request("GET", f"{agents()}/evals/{state['eval']}")
+        ev = patient(agents().evals.get, state["eval"])
     json.dump(ev, open(os.path.join(args.out, f"test_{state['eval']}.json"), "w"), indent=1)
     if ev["status"] != "completed":
         sys.exit(f"eval {state['eval']} ended {ev['status']}: {ev.get('error')}")
