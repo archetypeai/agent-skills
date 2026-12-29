@@ -91,7 +91,7 @@ def main(argv=None):
     done_path = os.path.join(a.out, "cleanup_state.json")
     gone = set(load(a.out, "cleanup_state").get("deleted", []))
     todo = [t for t in todo_all if t[2] not in gone]
-    for what in ("serving", "delivery", "library", "library serving"):
+    for what in ("calibration", "check", "serving", "delivery", "library", "library serving"):
         mine = [t for t in todo if t[0] == what]
         print(f"{what}: " + ", ".join(f"{sum(t[1] == k for t in mine)} {k}" for k in KINDS) + " to delete")
     print(f"already deleted: {len(gone & {t[2] for t in todo_all})}")
