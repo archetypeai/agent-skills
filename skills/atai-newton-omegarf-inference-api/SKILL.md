@@ -44,10 +44,12 @@ POST {API_BASE}/inference/signals/embeddings
 Authorization: Bearer <ATAI_API_KEY>
 Content-Type: application/json
 
-{"model": "newton-omegarf:1.0-large", "events": [ <1 to 32 events> ], "readout": "mean"}
+{"model": "newton-omegarf:1.0-large", "inputs": [{"events": [ <1 to 32 events> ]}], "readout": "mean"}
 ```
 
-Answer: `{"object": "list", "dim": 1024, "readout": "mean", "data": [{"index": i, "event": i, "embedding": [1024 floats]}, ...], "usage": {...}}`. Sort `data` by `index`.
+Answer: `{"object": "list", "dim": 1024, "readout": "mean", "data": [{"index": i, "input": 0, "event": i, "embedding": [1024 floats]}, ...], "usage": {...}}`. Sort `data` by `index`.
+
+**The events go inside `inputs`.** Since platform v2.0.4 a body with a top-level `events` is refused (`400`, "missing field `inputs`"; production and free trial, 2026-12-29). One input with all the events, or one input per event, gives the same vectors.
 
 ### One event
 
@@ -222,5 +224,6 @@ skills/atai-newton-omegarf-inference-api/
 │   ├── requirements.txt
 │   └── .env.example
 └── tests/
-    └── test_references.py   ← network-free (pytest)
+    ├── test_references.py   ← network-free (pytest)
+    └── test_http_contract.py ← the HTTP call above, live (ATAI_LIVE=1)
 ```
