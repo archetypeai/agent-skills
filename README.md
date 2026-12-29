@@ -49,7 +49,7 @@ Managed end-to-end pipelines — upload an input, run a platform blueprint, poll
 | Skill | Description |
 |-------|-------------|
 | [atai-newton-omega-inference-api](skills/atai-newton-omega-inference-api/) | Get time-series embeddings from Newton Omega 1.5 (`omega-embedding`) on the Inference API — a session per window length (16–1024), all channels in one query — for client-side KNN classification, anomaly scoring, and similarity search. Shares `atai-newton-omega-model-data-prep` and the bearing sample data with the Direct Query skill |
-| [atai-newton-fusion-inference-api](skills/atai-newton-fusion-inference-api/) | Call Newton C 2.6 (`newton-c-2.6`) or Newton Fusion 1.0 (`newton-fusion-1.0`) on the Inference API with text, an image or a short video — on `/query`, OpenAI Chat Completions or OpenAI Responses — with media inline (no uploads), 224 px / 16-frame input, the ~60 s query limit, and Fusion's reasoning. Shares the sample assets with `atai-newton-fusion-model` |
+| [atai-newton-fusion-inference-api](skills/atai-newton-fusion-inference-api/) | Call Newton C 2.6 (`newton-c-2.6`) or Newton Fusion 1.0 (`newton-fusion-1.0`) on the Inference API with text, an image or a short video — on `/query`, OpenAI Chat Completions or OpenAI Responses — with media inline or uploaded, ~448 px / 16-frame input, the ~60 s query limit, and Fusion's reasoning. Shares the sample assets with `atai-newton-fusion-model` |
 | [atai-newton-omegarf-data-prep](skills/atai-newton-omegarf-data-prep/) | Turn raw RF recordings into OmegaRF events, locally — SigMF (and the real sample type when the extension lies), the event form that fits 8,192 values (IQ slice, spectrum, spectrogram), narrowband switch-on detection, centring a hopping burst on its channel and cropping the band, keeping channel and level from leaking the answer, dropping repeated captures, roles by capture and recording order, 16-bit storage, and two read-only preflights |
 | [atai-newton-omegarf-inference-api](skills/atai-newton-omegarf-inference-api/) | Embed RF events with OmegaRF 1.0 (`newton-omegarf:1.0-large`) on `POST /api/inference/signals/embeddings` — labelled axes, 8,192 values an event, 32 events and 2 MiB a request, readouts, a resumable cache — and fit a small classifier checked against a baseline and a level-only reference. Ships 360 WIDEFT bursts from 12 devices |
 
@@ -208,7 +208,7 @@ Video (.mp4):  Upload file → POST /api/lens/query + max_frames ─────
 Video frames:  POST /api/lens/query (frames + query_metadata) ──────► response
 ```
 
-**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline (`atai-newton-fusion-inference-api`); OmegaRF, one stateless POST per batch of RF events (`atai-newton-omegarf-inference-api`):
+**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline or uploaded (`atai-newton-fusion-inference-api`); OmegaRF, one stateless POST per batch of RF events (`atai-newton-omegarf-inference-api`):
 
 ```
 Omega 1.5: POST /api/inference/sessions (window_size) ──► POST .../sessions/{id}/query per window ──► embeddings ──► local KNN

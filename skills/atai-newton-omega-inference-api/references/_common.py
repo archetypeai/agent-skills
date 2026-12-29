@@ -27,9 +27,7 @@ import os
 import re
 import sys
 import threading
-import time
 from pathlib import Path
-from typing import Any
 
 from archetypeai.api_client import ApiError, ArchetypeAI
 
@@ -89,10 +87,13 @@ def make_client() -> ArchetypeAI:
 
 
 def _post(client: ArchetypeAI, path: str, body: dict) -> dict:
+    """POST JSON. A query can be sent again safely (it only embeds the window again);
+    opening a session can't, or a lost response would leave one open."""
     return client.requests_post(
         f"{client.api_endpoint}{path}",
         data_payload=json.dumps(body),
         additional_headers={"Content-Type": "application/json"},
+        idempotent=path.endswith("/query"),
     )
 
 

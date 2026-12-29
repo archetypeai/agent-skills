@@ -9,9 +9,8 @@ reading the answers side by side. This script runs every input through:
   * fusion          — Newton-Fusion 1.0 (35B MoE, ~3B active), no reasoning
   * fusion+reason   — Newton-Fusion 1.0 with reasoning (slower)
 
-Everything goes inline (uploaded files can't be used on production): videos
-as `base64:` clips on /inference/query, images as data URIs on
-/inference/chat/completions (/inference/query refuses images), and a `.txt`
+Everything goes inline: videos as `base64:` clips on /inference/query, images
+as data URIs on /inference/chat/completions, and a `.txt`
 file's contents in the prompt. Keep each input under ~1.4 MB. Prints each answer with its latency, then a
 latency summary. Use --runs N to see how much answers vary between calls.
 

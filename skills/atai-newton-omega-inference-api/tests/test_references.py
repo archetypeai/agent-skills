@@ -36,6 +36,7 @@ import numpy as np  # noqa: E402
 import _common  # noqa: E402
 import classify_knn  # noqa: E402
 
+from archetypeai import ApiConnectionError
 from archetypeai.api_client import ApiError, ArchetypeAI  # noqa: E402
 
 SAMPLE = REF.parent.parent / "atai-newton-omega-model" / "references" / "sample_data"  # shared
@@ -51,9 +52,10 @@ def _fake_serving(store: dict, dims: int = 768, ended_once: bool = False, succes
     """
     state = {"opened": 0, "ended": ended_once}
 
-    def _requests_post(self, api_endpoint, data_payload, additional_headers={}):
+    def _requests_post(self, api_endpoint, data_payload, additional_headers={}, idempotent=False):
         body = json.loads(data_payload) if data_payload else None
         store.setdefault("calls", []).append((api_endpoint, body))
+        store.setdefault("idempotent", []).append(idempotent)
         store["headers"] = {**self.auth_headers, **additional_headers}
         if api_endpoint.endswith("/inference/sessions"):
             state["opened"] += 1
@@ -196,6 +198,36 @@ class TestOmegaSession(_Base):
                          ["https://example.test/api/inference/query"])
         self.assertEqual(len(windows), 1)
         self.assertEqual(len(windows[0][0]), 768)
+
+
+class TestRetries(_Base):
+    def test_only_queries_are_idempotent(self):
+        """A repeated open could leave a second session open."""
+        store: dict = {}
+        client = self.hermetic_client()
+        with mock.patch.object(ArchetypeAI, "requests_post", _fake_serving(store)):
+            with _common.OmegaSession(client, window_size=16) as session:
+                session.embed([[0.0] * 16])
+        flags = [(url.rsplit("/", 1)[1], flag) for (url, _), flag in zip(store["calls"], store["idempotent"])]
+        self.assertEqual(flags, [("sessions", False), ("query", True), ("cancel", False)])
+
+    def embed_resilient(self, *errors):
+        session = mock.Mock()
+        session.embed.side_effect = [*errors, [[3.0, 4.0]]]
+        with mock.patch.object(classify_knn.time, "sleep"):
+            return classify_knn._embed_resilient(session, [[0.0]]), session.embed.call_count
+
+    def test_transient_failures_are_retried(self):
+        feature, calls = self.embed_resilient(
+            ApiConnectionError("reset by peer"), ApiError({}, status_code=503), ApiError({}, status_code=429))
+        self.assertEqual(calls, 4)
+        self.assertAlmostEqual(float(feature[0]), 0.6, places=6)
+
+    def test_bad_requests_are_not_retried(self):
+        with self.assertRaises(ApiError):
+            self.embed_resilient(ApiError({}, status_code=400))
+        with self.assertRaises(ValueError):
+            self.embed_resilient(ValueError("expected one window"))
 
 
 class TestReadSeries(unittest.TestCase):
