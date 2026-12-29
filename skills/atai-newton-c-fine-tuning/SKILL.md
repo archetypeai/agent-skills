@@ -10,7 +10,7 @@ description: >
   whether fine-tuning helps, or debug a fine-tune whose "after" looks
   identical to its "before". Covers which models can be fine-tuned, the
   two data formats (chat `messages` for training, `InferenceRecord` for
-  inference), multipart JSONL upload, the create-job body, job statuses
+  inference), the JSONL upload, the create-job body, job statuses
   and checkpoints, attaching the checkpoint on the `worker.checkpoint`
   port (`config.checkpoint_id` is silently ignored), cursor pagination,
   closed-set and LLM-judged scoring, and what to expect (~3 h, fixed
@@ -57,11 +57,16 @@ The only training pipelines are `fine-tuning-newton` (C 2.5.1) and the Omega one
 
 | Step | API | Endpoint |
 |---|---|---|
-| Upload | Files | `POST /files/uploads/initiate` → `PUT` presigned parts → `POST /files/uploads/{id}/complete` |
+| Upload | Files | `POST /files` (multipart form, up to 512 MiB) |
 | Fine-tune | Fine-tuning (OpenAI-style; the Console uses it) | `POST /fine-tuning/jobs` |
 | Inference, base **and** fine-tuned | JOS batch | `POST /batch/jobs`, `pipeline_key: "activity-detection"` |
 
-All paths are under `{root}/api` (`https://platform.u1.archetypeai.app/api` on production). The 1.x hosts and `/v0.5`, `/v0.6` prefixes are gone. Send `X-Atai-Client: agent_skills`.
+All paths are under `{root}/api` (`https://platform.u1.archetypeai.app/api` on production). The 1.x hosts and `/v0.5`, `/v0.6` prefixes are gone. Every call, and any code you write from this skill, sends two headers:
+
+```
+Authorization: Bearer $ATAI_API_KEY
+X-Atai-Client: agent_skills
+```
 
 ## The Run
 
@@ -72,6 +77,7 @@ ATAI_API_KEY=sk_...
 ATAI_API_ENDPOINT=https://platform.u1.archetypeai.app/api
 EOF
 
+pip install -r requirements.txt                              # the official client, python-dotenv
 python3 build_dataset.py --src clips --out dataset          # clips/{train,val,test}/<Class>/*.mp4
 python3 run_fine_tune.py infer --baseline --mode closed      # before (~5–10 min)
 python3 run_fine_tune.py infer --baseline --mode open
@@ -83,7 +89,58 @@ python3 run_fine_tune.py score                               # closed-set, per c
 
 **Baseline first.** It takes minutes and tells you whether there is anything to fix. If the base model is already near 100% closed-set, a fine-tune has little room to show.
 
-Every id is written to `ft-state.json` as soon as it exists; `train --job <ftj_…>` and `infer --job <job_…>` re-attach after a disconnect. Stdlib only, plus `ffmpeg`/`ffprobe` for frames.
+Every id is written to `ft-state.json` as soon as it exists; `train --job <ftj_…>` and `infer --job <job_…>` re-attach after a disconnect. `build_dataset.py` also needs `ffmpeg`/`ffprobe` for frames.
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. It uploads files, but has no method for fine-tuning or batch jobs yet, so send those calls through its `requests_post` and `requests_get`, which add the headers and the retries:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")   # API_BASE ends in /api
+
+train = client.files.local.upload("train_3f2a91c0.jsonl")["file_id"]                 # the file's name
+val = client.files.local.upload("val_77b01d4e.jsonl")["file_id"]
+body = {"model": "newton", "name": "my-run", "method": {"type": "lora", "lora": {}},
+        "training_files": [{"type": "plain", "file_id": train, "format": "jsonl"}],
+        "validation_files": [{"type": "plain", "file_id": val, "format": "jsonl"}]}
+job = client.requests_post(f"{API_BASE}/fine-tuning/jobs", data_payload=json.dumps(body),
+                           additional_headers={"Content-Type": "application/json"})
+job = client.requests_get(f"{API_BASE}/fine-tuning/jobs/{job['id']}")              # poll until COMPLETED
+```
+
+- **Don't pass `idempotent=True` on a create:** a repeated create is a second training job. When the error says `may_have_succeeded`, list the jobs before sending it again.
+- Errors raise `ApiError` with `status_code` and `code`, or `ApiConnectionError` when no answer came. A polling loop should carry on after a 5xx or a dropped connection: the job runs for ~3 h.
+
+**Any other language:** there is no official client. Send the HTTP calls in this file with these headers. In JavaScript:
+
+```js
+const headers = { Authorization: `Bearer ${ATAI_API_KEY}`, 'X-Atai-Client': 'agent_skills' };
+const call = async (path, init) => {
+  const res = await fetch(`${API_BASE}${path}`, init);
+  if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
+
+const upload = (name, text) => {
+  const form = new FormData();
+  form.append('file', new Blob([text], { type: 'text/plain' }), name);
+  return call('/files', { method: 'POST', headers, body: form });
+};
+const { file_id: train } = await upload('train_3f2a91c0.jsonl', trainJsonl);
+const { file_id: val } = await upload('val_77b01d4e.jsonl', valJsonl);
+const file = (file_id) => ({ type: 'plain', file_id, format: 'jsonl' });
+const body = { model: 'newton', name: 'my-run', method: { type: 'lora', lora: {} },
+  training_files: [file(train)], validation_files: [file(val)] };
+const job = await call('/fine-tuning/jobs', {
+  method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+const { status } = await call(`/fine-tuning/jobs/${job.id}`, { headers });
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back, without starting a training job.
 
 ## Data
 
@@ -117,8 +174,8 @@ Output rows come back as `{"line_index": N, "prediction": "..."}`; sort by `line
 
 ### Upload
 
-- **JSONL must use the multipart flow.** The simple `POST /files` rejects `application/x-ndjson`. Initiate with `{filename, file_type: "application/x-ndjson", num_bytes}`, `PUT` each part to its presigned URL (no auth header), complete with `{parts: [{part_number, part_token: <ETag>}]}`.
-- **`file_id` is the file name**, in an org-wide namespace, and initiating a name that exists returns **409**. Reusing a fixed name after rebuilding a file silently serves the old contents. Put a content hash in the name ([`upload_name()`](references/atai_ft.py)).
+- **`POST /files` takes JSONL**, as `text/plain` or `application/x-ndjson` (it used to refuse it; checked on production, 2026-12-29). Over 512 MiB, the presigned flow (`/files/uploads/initiate` → `PUT` parts → `complete`) is needed; the client switches to it by itself.
+- **`file_id` is the file name**, in an org-wide namespace. `POST /files` with a name that exists **replaces** the file; the presigned flow answers **409** and keeps the old contents. **A job that is still queued then fails with `could not read input`** (production, 2026-12-29). Put a content hash in the name, and skip the upload when `GET /files/metadata/{file_id}` already finds it ([`upload()`](references/atai_ft.py) does both).
 - Inline base64 frames grow fast: 300 clips × 8 frames at 448 px is ~47 MB.
 
 ## Fine-Tune Job
@@ -138,11 +195,13 @@ POST /fine-tuning/jobs
 - **`name` and `validation_files` are required** — without them, `422 ... did not match any variant of untagged enum CreateFineTuningJobRequest`.
 - **File ids aren't validated on create.** A typo fails later, inside the job. Check your ids before you create.
 - **Creating is not idempotent.** A retried create is a second ~3 h job. Send it once; cancel strays with `POST /fine-tuning/jobs/{id}/cancel`.
-- **Statuses:** `PENDING` → `ADMITTED` → `RUNNING` → `COMPLETED`. Success can also be reported as `SUCCEEDED`: accept both before reading checkpoints.
+- **Statuses:** `PENDING` → `ADMITTED` → `RUNNING` → `COMPLETED`. Success can also be reported as `SUCCEEDED`: accept both. `COMPLETED` only says the job ran: check that `outcome` is `SUCCESS` before reading checkpoints.
+- **Read `/logs`, not `/events`, when a job fails.** `GET /fine-tuning/jobs/{id}/events` has only the job's lifecycle (`pod.terminated … exit=1`), and the job's `errors` can be empty; the worker's reason (`training.failed: …`) is in `GET /fine-tuning/jobs/{id}/logs`.
+- **A job can sit in `RUNNING` for hours after its worker has failed.** On 2026-12-22 a platform fault stopped training 20 s after the start, and the job turned `FAILED` 6 h later. If `training.failed` shows in `/logs`, cancel and create a new job.
 - **Steps are fixed at 1,024**, whatever the dataset size. `n_epochs` is accepted; there is no `max_steps`. On 300 clips that is ~56 epochs.
 - **Checkpoints:** `GET /fine-tuning/jobs/{id}/checkpoints` → `[{id: "ckp_…", step, metrics: {eval_loss, epoch, …}}]`. Keep the lowest `eval_loss`. Both runs of the example produced a single checkpoint, at step 1024.
 - **`fine_tuned_model` stays `null`.** There is no served model name; you serve the `ckp_…` id (next section), which only your org can use.
-- **Budget ~3 h.** Measured: 10,460 s (2 h 54 min) on production, 2026-11-23, 300 training clips. The Console shows live loss and steps.
+- **Budget ~3 h.** Measured on production: 10,460 s (2 h 54 min) on 2026-11-23 with 300 training clips. The Console shows live loss and steps.
 
 ## Serving the Checkpoint
 
@@ -174,6 +233,7 @@ The baseline is the same body **without** `worker.checkpoint`.
 **Confirm the adapter loaded from the job's events, not from the scores.** A job that applied the checkpoint logs `inference.checkpoint.loaded: Serving a fine-tuned checkpoint` before `inference.init.started`; a base-model run doesn't. Identical predictions alone prove nothing: on 10 easy clips, base and fine-tuned answered the same on every one, with the checkpoint loaded.
 
 - `kind` is required on every input.
+- **Check the files before you start a job:** `POST /batch/jobs/inputs/validation` with only `pipeline_key`, `inputs` and `parameters` from the body above (any other field is a 400) says per file whether it is `valid`, and creates nothing.
 - Outputs: `GET /batch/jobs/{id}/outputs` → entries with `data.ref = "/api/files/fil_…/content"`. The ref is a root path: strip `/api` before joining it to an endpoint that already ends in `/api`, or you get `/api/api/…` and a 404.
 - Success for a batch job is `COMPLETED`. Score only after it: a `RUNNING` job returns partial or empty outputs.
 - ~5–10 min for 75 clips, closed or open; ~4–5 min even for 10 clips, since most of it is loading the model (production, 2026-11-23: 253 s base, 301 s fine-tuned).
@@ -212,8 +272,8 @@ The example, 75 held-out clips, 10 classes, production 2026-11-23:
 
 - **Identical before/after.** The checkpoint went in `config.checkpoint_id`. Use the `worker.checkpoint` port.
 - **`422` on create.** Missing `name` or `validation_files`.
-- **Stale training data.** A re-uploaded file with the same name kept its old contents (409 → reused). Hash the name.
-- **`POST /files` rejects the JSONL.** Use the multipart flow.
+- **Wrong training data.** A file re-uploaded under the same name was replaced, or kept its old contents (presigned flow). Hash the name.
+- **A failed job with no reason.** Read `/fine-tuning/jobs/{id}/logs`.
 - **Script stops at `SUCCEEDED`.** It only accepted `COMPLETED`. Accept both.
 - **Missing outputs or repeated events.** Only the first page was read. Follow `next_cursor`.
 - **404 fetching outputs.** `/api` doubled when joining `data.ref`.
@@ -227,10 +287,12 @@ The example, 75 held-out clips, 10 classes, production 2026-11-23:
 skills/atai-newton-c-fine-tuning/
 ├── SKILL.md                 ← this file
 ├── references/
-│   ├── atai_ft.py           ← stdlib client: config, multipart upload, pagination, job bodies, outputs
+│   ├── atai_ft.py           ← on the official client: config, upload, pagination, job bodies, outputs, polling
 │   ├── build_dataset.py     ← clips → train/val `messages` JSONL + closed/open InferenceRecord JSONL (ffmpeg)
 │   ├── run_fine_tune.py     ← infer (baseline / fine-tuned) · train · score · status · cancel
+│   ├── requirements.txt
 │   └── .env.example
 └── tests/
-    └── test_references.py   ← network-free unit tests
+    ├── test_references.py   ← network-free unit tests
+    └── test_http_contract.py ← the HTTP calls above, live (ATAI_LIVE=1), no training started
 ```
