@@ -14,7 +14,7 @@ description: >
   Omega embeddings from a deployed agent (batch over many files, or a serving deployment), wants to choose the
   window, or wants a detector of their own on normal-only references with a few labelled
   faults. Covers the output schemas (batch: channels by name; serving: `channel_<i>`), the
-  verified limits (batch sessions refuse `values`, a query shorter than its window is refused,
+  verified limits (a query shorter than its window is refused,
   results paged at 100, partial results right after `completed`), and cleanup order. Do NOT
   use for direct per-window embedding calls with no deployment (`atai-newton-omega-model`), for platform-fitted detectors
   and classifiers (`atai-anomaly-discovery-agent`, `atai-operational-state-monitoring-agent`,
@@ -76,8 +76,8 @@ Worked example, the whole way, with a live app:
 | | |
 |---|---|
 | **Copy** `omega-embeddings` into a project | yes, with `overrides.values` (window, step, columns) |
-| **Register** a new blueprint | no: admin only (403) |
-| **Package, batch deployment, batch sessions** | yes. A batch session **refuses** `values` (`422 values_not_supported`): set the window on the copy |
+| **Create** a new blueprint (`POST /api/agents/blueprints`) | yes on production, in your project (2026-12-29); not on the free trial (403 `capability_locked`). This skill doesn't need it: it copies |
+| **Package, batch deployment, batch sessions** | yes. Set the window on the copy: every session then runs at it |
 | **Serving deployment, serving sessions, `/query`** | yes. A serving session **takes** `values`: `window_size`, `step_size` (and the source's columns) for that session only |
 | **Optimizations, Evals** on `omega-embeddings` | no: it has no trainable node or metrics ("no metrics schema"); choose settings client-side, as below |
 
@@ -164,7 +164,7 @@ the client's source.
 **Batch:** one JSONL row per window, channels **by column name**:
 
 ```json
-{"start_timestamp": 21200.36, "finish_timestamp": 21202.91, "torque_current": [768 floats], "tcp_force_z": [768 floats], …}
+{"start_timestamp": 21200.36, "finish_timestamp": 21202.91, "invalid": "false", "torque_current": [768 floats], "tcp_force_z": [768 floats], …}
 ```
 
 The first column of the input file is the timestamp; every other numeric column is embedded.
@@ -176,6 +176,10 @@ data-prep skill guarantees.
 position**, `channel_0 … channel_N` in the order the lists were sent, 768 floats each. The
 agent numbers the samples itself; a query carries no timestamps. Map `channel_i` back with
 your channel list.
+
+**`invalid`** is in every batch and serving record since December 2026. It is a **string**,
+`"false"`, not a boolean, so in Python `if row["invalid"]` is always true. Read channels by
+name, not as "every key but the timestamps".
 
 **Batch and serving agree:** on the same segments, cosine ≥ 0.9999 per window and channel,
 and the same detector's alarms identical on every segment (AURSAD: 90/90).
@@ -294,8 +298,7 @@ package and a package before its blueprint, or the delete is a 409. Uploaded fil
 |---|---|
 | A batch session's `/results` is **paged at 100** items, one per input file | follow `next_cursor` (pass it back as `after`) |
 | Right after `completed`, `/results` can briefly be **partial** | re-fetch until the window count is what the files imply |
-| A batch session **refuses `values`** (422) | set window and step on the blueprint copy (`overrides.values`) |
-| A serving session **takes `values`** for itself only | one serving deployment serves any window: a session per window size |
+| A session, batch or serving, **takes `values`** for itself only (batch since December 2026; it used to be a 422). A key the blueprint doesn't declare is a 422 (`invalid_session_values`) | batch: set window and step on the blueprint copy (`overrides.values`), so every file runs at the same ones. Serving: one deployment serves any window, a session per window size |
 | A query **shorter than the session's window** answers **500** `agent_failed`, "the graph produced no output for this request" (a 503 "deployment could not be reached" until November 2026) | send whole windows; make segments a multiple of every window you'll try |
 | Rows past the last whole window are **dropped** | the same: whole windows |
 | Serving channels are **`channel_<i>`**, in the order sent | map them back with your channel list |
@@ -338,8 +341,8 @@ loudly when a window is missing), the serving query and answer shapes, the endpo
 normalisation, the client's tag and credentials, and the session bodies.
 
 `tests/test_http_contract.py` sends the calls in the endpoint table as plain HTTP, no client,
-on a live deployment, and checks both output schemas, the paged results, that a batch session
-refuses `values`, serving against batch, and the refusal of a short query; it cleans up after
+on a live deployment, and checks both output schemas, the paged results, that a session
+refuses an undeclared value, serving against batch, and the refusal of a short query; it cleans up after
 itself:
 
 ```bash

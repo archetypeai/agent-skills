@@ -138,7 +138,7 @@ def check_event(e: dict) -> list[str]:
 
 
 def body(events: list[dict], readout: str | dict = "mean", truncate: bool = False) -> bytes:
-    b = {"model": MODEL, "events": events, "readout": readout}
+    b = {"model": MODEL, "inputs": [{"events": events}], "readout": readout}
     if truncate:
         b["truncate"] = True
     return json.dumps(b).encode()

@@ -118,10 +118,10 @@ def test_batch_and_serving_as_documented():
         assert r.status_code in (200, 201), f"upload: {r.status_code} {r.text[:300]}"
         assert r.json()["file_id"] == os.path.basename(video) and r.json()["file_uid"].startswith("fil_")
         source = [{"type": "file", "id": os.path.basename(video), "format": "mp4"}]
-        # a batch session refuses values: 422
+        # a session refuses a value the blueprint does not declare: 422
         r = api.s.post(f"{api.base}/agents/sessions", timeout=120, json={
-            "deployment_id": batch, "connectors": {"source": source}, "values": {"max_frames": 8}})
-        assert r.status_code == 422, f"values on a session: {r.status_code} {r.text[:300]}"
+            "deployment_id": batch, "connectors": {"source": source}, "values": {"no_such_value": 1}})
+        assert r.status_code == 422 and "invalid_session_values" in r.text, f"undeclared: {r.status_code} {r.text[:300]}"
         # batch session: POST /agents/sessions {deployment_id, connectors: {source: [{type: file, id, format: mp4}]}}
         session = api.call("POST", "/agents/sessions", {"deployment_id": batch, "connectors": {"source": source}})["id"]
         made.append(("session", session))

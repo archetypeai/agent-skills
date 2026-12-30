@@ -38,7 +38,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import agents, check_auth, root, list_trials, load_dotenv, report_f1, request, states_override, trial_setting, upload_all, wait  # noqa: E402
+from atai_api import agents, check_auth, root, list_trials, load_dotenv, patient, report_f1, states_override, trial_setting, upload_all, wait  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import base_blueprint, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 
@@ -145,19 +145,16 @@ def main():
     else:
         ids = upload_all(library + validation, args.roles, cache_path(args.out), prefix=args.name, jobs=args.upload_jobs, log=log)
         base = base_blueprint(args.out, args.project, args.blueprint, f"{args.name}-base", log=log)
-        bp = request("GET", f"{agents()}/blueprints/{base['id']}")
+        bp = patient(agents().blueprints.get, base["id"])
         training = [example(os.path.basename(p)[:-4], ids[p], os.path.basename(p).split("__")[0]) for p in library]
-        body = {
-            "name": f"{args.name} optimize {stamp()}", "blueprint_id": bp["id"], "objective": "macro_f1",
-            "search_space": space, "budget": {"max_trials": n},
-            "training_examples": training,
-            "validation_examples": [example(os.path.basename(p)[:-4], ids[p]) for p in validation],
-            "overrides": pinned_values(bp, training, manifest),
-        }
-        opt_id = request("POST", f"{agents()}/optimizations", body=body)["id"]
+        opt_id = patient(
+            agents().optimizations.create, bp["id"], "macro_f1", name=f"{args.name} optimize {stamp()}",
+            search_space=space, max_trials=n, training_examples=training,
+            validation_examples=[example(os.path.basename(p)[:-4], ids[p]) for p in validation],
+            overrides=pinned_values(bp, training, manifest))["id"]
         log(f"optimization {opt_id} created (collect later with --resume {opt_id})")
 
-    opt = wait(f"{agents()}/optimizations/{opt_id}", opt_id, every_s=60, log=log,
+    opt = wait(agents().optimizations.get, opt_id, every_s=60, log=log,
                progress=lambda o: o.get("progress", {}))
     trials = list_trials(opt_id)
     print(f"\noptimization {opt_id}: {opt['status']}")

@@ -11,7 +11,7 @@ C 2.6 reasons over video on /query, two ways:
       `multi_image: false` PLUS a `query_metadata` block carrying the
       video-metadata triple (`raw_fps`, `frames_indices`,
       `total_num_frames`). Without query_metadata this shape fails with
-      400 query_failed. Example 3 below demonstrates it.
+      500 query_failed. Example 3 below demonstrates it.
 
 This is the capability that distinguishes C 2.6 from the C 2.4 / 2.5 text
 checkpoints, which accept an .mp4 but ignore the frames ("I can't see
@@ -119,7 +119,7 @@ def example_frame_list(client: ArchetypeAI, frame_paths: list[Path]) -> None:
         instruction_prompt="Refer to the frames as one continuous video.",
         multi_image=False,  # false = the images are frames of ONE video
         events=events,
-        # Required for the frame-list video path; omitting it → 400 query_failed.
+        # Required for the frame-list video path; omitting it → 500 query_failed.
         query_metadata={
             "raw_fps": 1.0,
             "frames_indices": list(range(frame_count)),

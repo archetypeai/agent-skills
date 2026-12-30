@@ -675,7 +675,7 @@ class TestLifecycle(unittest.TestCase):
         self.assertTrue(mga.setting_key(self.VALUES, "my-blueprint").startswith("mga-eprint-"))
 
     def test_values_travel_only_on_the_copy(self):
-        """A package, a deployment and a batch session take no values (a 422)."""
+        """The script sets values on the copy alone, never on a package or a session."""
         copy = mga.copy_body("prj_1", "k", self.VALUES)
         self.assertEqual(copy["overrides"], {"values": self.VALUES})
         self.assertNotIn("values", mga.package_body("blp_1", "k"))

@@ -1,0 +1,1 @@
+archetypeai>=26.12.7.0

@@ -41,7 +41,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import agents, check_auth, list_trials, load_dotenv, report_anomaly, request, root, same_deployment, trial_values, upload_all, wait  # noqa: E402
+from atai_api import agents, check_auth, list_trials, load_dotenv, patient, report_anomaly, root, same_deployment, trial_values, upload_all, wait  # noqa: E402
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import base_blueprint, base_values, cache_path, example, load_manifest, log, role_paths, stamp  # noqa: E402
 
@@ -143,16 +143,15 @@ def main(argv=None):
         check_auth(log)
         ids = upload_all(lib + val, a.roles, cache_path(a.out), prefix=a.name, log=log)
         bp = base_blueprint(a.out, a.project, f"{a.name}-base", log=log)
-        body = {"name": f"{a.name} {stamp()}", "blueprint_id": bp["id"], "primary": a.primary,
-                "overrides": {"values": {**base_values(m), **pinned, "output_score": True}}, "search_space": space,
-                "budget": {"max_trials": trials},
-                "training_examples": [example(os.path.basename(p), ids[p], training=True) for p in lib],
-                "validation_examples": [example(os.path.basename(p), ids[p]) for p in val]}
-        opt_id = request("POST", f"{agents()}/optimizations", body)["id"]
+        opt_id = patient(agents().optimizations.create, bp["id"], objective=None, primary=a.primary,
+                         name=f"{a.name} {stamp()}", search_space=space, max_trials=trials,
+                         overrides={"values": {**base_values(m), **pinned, "output_score": True}},
+                         training_examples=[example(os.path.basename(p), ids[p], training=True) for p in lib],
+                         validation_examples=[example(os.path.basename(p), ids[p]) for p in val])["id"]
         state["runs"].append({"optimization": opt_id, "pinned": pinned, "space": space})
         json.dump(state, open(state_file, "w"), indent=1)
         log(f"optimization {opt_id}")
-    opt = wait(f"{agents()}/optimizations/{opt_id}", opt_id, log=log,
+    opt = wait(agents().optimizations.get, opt_id, log=log,
                progress=lambda o: json.dumps(o.get("progress") or {}))
     trials = list_trials(opt_id)
     print(f"\noptimization {opt_id}: {opt['status']}")

@@ -36,7 +36,7 @@ Managed end-to-end pipelines — upload an input, run a platform blueprint, poll
 
 ### Models
 
-**Direct Query API** — one stateless `POST /api/lens/query` per request, for when you want control over the pipeline or the raw vectors to build on. Pick the model by the data: numeric time-series (sensor CSVs) → `atai-newton-omega-model`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-model`.
+**Direct Query API (deprecated)** — one stateless `POST /api/lens/query` per request. The endpoint still works but [will be removed](https://docs.archetypeai.app/api-reference/query): start new work on the Inference API below, and use these skills for existing apps. Pick the model by the data: numeric time-series (sensor CSVs) → `atai-newton-omega-model`, after `atai-newton-omega-model-data-prep`; text, images or video → `atai-newton-fusion-model`.
 
 | Skill | Description |
 |-------|-------------|
@@ -49,7 +49,7 @@ Managed end-to-end pipelines — upload an input, run a platform blueprint, poll
 | Skill | Description |
 |-------|-------------|
 | [atai-newton-omega-inference-api](skills/atai-newton-omega-inference-api/) | Get time-series embeddings from Newton Omega 1.5 (`omega-embedding`) on the Inference API — a session per window length (16–1024), all channels in one query — for client-side KNN classification, anomaly scoring, and similarity search. Shares `atai-newton-omega-model-data-prep` and the bearing sample data with the Direct Query skill |
-| [atai-newton-fusion-inference-api](skills/atai-newton-fusion-inference-api/) | Call Newton C 2.6 (`newton-c-2.6`) or Newton Fusion 1.0 (`newton-fusion-1.0`) on the Inference API with text, an image or a short video — on `/query`, OpenAI Chat Completions or OpenAI Responses — with media inline (no uploads), 224 px / 16-frame input, the ~60 s query limit, and Fusion's reasoning. Shares the sample assets with `atai-newton-fusion-model` |
+| [atai-newton-fusion-inference-api](skills/atai-newton-fusion-inference-api/) | Call Newton C 2.6 (`newton-c-2.6`) or Newton Fusion 1.0 (`newton-fusion-1.0`) on the Inference API with text, an image or a short video — on `/query`, OpenAI Chat Completions or OpenAI Responses — with media inline or uploaded, 448 px / 16-frame input by default and more in a session, the ~60 s query limit, and Fusion's reasoning. Shares the sample assets with `atai-newton-fusion-model` |
 | [atai-newton-omegarf-data-prep](skills/atai-newton-omegarf-data-prep/) | Turn raw RF recordings into OmegaRF events, locally — SigMF (and the real sample type when the extension lies), the event form that fits 8,192 values (IQ slice, spectrum, spectrogram), narrowband switch-on detection, centring a hopping burst on its channel and cropping the band, keeping channel and level from leaking the answer, dropping repeated captures, roles by capture and recording order, 16-bit storage, and two read-only preflights |
 | [atai-newton-omegarf-inference-api](skills/atai-newton-omegarf-inference-api/) | Embed RF events with OmegaRF 1.0 (`newton-omegarf:1.0-large`) on `POST /api/inference/signals/embeddings` — labelled axes, 8,192 values an event, 32 events and 2 MiB a request, readouts, a resumable cache — and fit a small classifier checked against a baseline and a level-only reference. Ships 360 WIDEFT bursts from 12 devices |
 
@@ -59,7 +59,7 @@ Train on your own labelled data: LoRA for Newton C, a classification head for Om
 
 | Skill | Description |
 |-------|-------------|
-| [atai-newton-c-fine-tuning](skills/atai-newton-c-fine-tuning/) | LoRA-fine-tune Newton C 2.5.1-8b (the only Newton model fine-tunable on production) on labelled video clips with the `/fine-tuning` API, serve the checkpoint through a batch `activity-detection` job on the **`worker.checkpoint` port** (`config.checkpoint_id` is silently ignored), and compare against the base model closed-set and open-ended (LLM-judged against the label set). Covers the two data formats, multipart JSONL upload, the create body, statuses and checkpoints, cursor pagination, and what to expect (~3 h, fixed 1,024 steps). Developer key. Worked example: [fine-tuning-example-newton-c](https://github.com/archetypeai/fine-tuning-example-newton-c) |
+| [atai-newton-c-fine-tuning](skills/atai-newton-c-fine-tuning/) | LoRA-fine-tune Newton C 2.5.1-8b (the only Newton model fine-tunable on production) on labelled video clips with the `/fine-tuning` API, serve the checkpoint through a batch `activity-detection` job on the **`worker.checkpoint` port** (`config.checkpoint_id` is silently ignored), and compare against the base model closed-set and open-ended (LLM-judged against the label set). Covers the two data formats, the JSONL upload, the create body, statuses, checkpoints, where to read why a job failed, cursor pagination, and what to expect (~3 h, fixed 1,024 steps). Developer key. Worked example: [fine-tuning-example-newton-c](https://github.com/archetypeai/fine-tuning-example-newton-c) |
 | [atai-newton-omega-fine-tuning](skills/atai-newton-omega-fine-tuning/) | Fine-tune a classification **head** on frozen Newton Omega 1.5 embeddings of labelled sensor CSVs with the `/fine-tuning` API (the encoder's weights don't change), run it on new recordings in a `machine-state-classification` batch job (head on `worker.fine_tune_checkpoint`, `worker.n_shots` still required, same window as training), and score it. Covers the `n_shot` CSV format, the reader window, checkpoints (best = highest step; a lone 0.33 checkpoint means the head never learned), how much data a head needs vs KNN, and the `knn` method's status on production. Worked example: [fine-tuning-example-newton-omega](https://github.com/archetypeai/fine-tuning-example-newton-omega) |
 
 ### Integrations
@@ -86,7 +86,7 @@ Use that scaffolded project as the baseline for your demo: the tokens, brand sty
 
 ## Example apps
 
-End-to-end demos built on these skills, on the Direct Query API (SvelteKit unless noted):
+End-to-end demos built on these skills, on the deprecated Direct Query API (SvelteKit unless noted):
 
 | Demo | Skills | What it demonstrates |
 |------|--------|----------------------|
@@ -95,19 +95,19 @@ End-to-end demos built on these skills, on the Direct Query API (SvelteKit unles
 | [Earthquake monitor](https://github.com/archetypeai/archetypeai-earthquake-demo) | `atai-newton-fusion-model` | Live USGS feed → C 2.6 **text reasoning**. Formats the current quakes as structured text and asks Newton (one stateless query) to surface aftershock sequences, spatial clustering, and ranked regional risk — alongside an interactive world map. |
 | [SWaT water treatment](https://github.com/archetypeai/archetypeai-swat-demo-direct-query) | `atai-newton-omega-model` + `atai-newton-fusion-model` | Six-stage plant anomaly detection: Omega per-channel embeddings + client-side KNN, plus C 2.6 text reasoning for operator action suggestions. |
 | [Wind turbine monitor](https://github.com/archetypeai/archetypeai-wind-turbine-demo) (Python/Flask) | `atai-newton-omega-model` + `atai-newton-omega-model-data-prep` | Penmanshiel wind-farm SCADA anomaly detection: Omega per-channel embeddings + local KNN against a leakage-free n-shot library precomputed offline. Replays 3 months of telemetry and detects a real frequency-converter fault on one turbine against its healthy peer. |
-| [SWaT × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-swat-demo-nemotron) | `atai-newton-omega-model` + `atai-newton-omega-nvidia-nemotron` | The SWaT demo with NVIDIA Nemotron in place of C 2.6 for operator suggestions: Nemotron returns upstream / local / downstream action cards as JSON, checked in code against the plant topology and each stage's equipment, cached per anomaly set. |
-| [Wind turbine × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron) (Python/Flask) | `atai-newton-omega-model` + `atai-newton-omega-nvidia-nemotron` | The Penmanshiel demo plus NVIDIA Nemotron fault briefs: when Omega flags a turbine, Nemotron compares the window with the healthy peer over the same hours and returns what changed, the likely cause and what to check. |
 | [Drilling state monitor](https://github.com/archetypeai/archetypeai-drilling-demo) | `atai-newton-omega-model` + `atai-newton-omega-model-data-prep` | Equinor Volve North Sea well SCADA: per-channel Omega embeddings + local KNN classify each window as drilling / not-drilling, against a leakage-free n-shot library precomputed offline from held-out reference wells. Replays real well telemetry with live accuracy vs ACTC ground truth. |
 | [Grid monitor](https://github.com/archetypeai/archetypeai-grid-demo) | `atai-newton-fusion-model` | Live CAISO power-grid feed → C 2.6 **text reasoning**. Formats 5-minute demand/supply data as structured text and asks Newton (one stateless query) about duck-curve dynamics, evening ramp, renewable share, and grid-stress risk, with supply/demand charts. |
 | [WiFi occupancy monitor](https://github.com/archetypeai/archetypeai-wifi-demo) | `atai-newton-fusion-model` | Residential gateway WiFi telemetry → C 2.6 **text reasoning**. Sends an anonymized 15-minute per-device flow/byte/protocol snapshot as JSON via one stateless query; Newton infers home occupancy (OCCUPIED … EMPTY) from traffic patterns alone — no device-type labels, no online flag. |
 
-On the Inference API, with `atai-newton-omega-inference-api` (each repo's MIGRATION.md compares it with the Direct Query version). To add NVIDIA Nemotron to one of these, use `atai-newton-omega-nvidia-nemotron`, which runs its Omega side the same way:
+On the Inference API, with `atai-newton-omega-inference-api` (the first three repos' MIGRATION.md compares them with the Direct Query version). To add NVIDIA Nemotron to one of these, use `atai-newton-omega-nvidia-nemotron`, which runs its Omega side the same way:
 
 | Demo | Skills | What it demonstrates |
 |------|--------|----------------------|
 | [Wind turbine monitor (Omega 1.5)](https://github.com/archetypeai/archetypeai-wind-turbine-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-omega-model-data-prep` | The Penmanshiel demo on Omega 1.5: one session at a 128-sample window, all channels per query, KNN against a library from other turbines. Catches the frequency-converter fault with no alert on the healthy peer. |
 | [SWaT water treatment (Omega 1.5)](https://github.com/archetypeai/archetypeai-swat-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-fusion-inference-api` | Six-stage plant: one Omega 1.5 query per stage instead of one per sensor (6 instead of 40 per window), plus C 2.6 operator suggestions from the server. No false alarms on held-out normal data. |
 | [Drilling state monitor (Omega 1.5)](https://github.com/archetypeai/archetypeai-drilling-demo-inference-api) | `atai-newton-omega-inference-api` + `atai-newton-omega-model-data-prep` | Volve well logs: one Omega 1.5 query per 9-channel window, 0.3 s instead of 1–3 s. Accuracy on 8 held-out wells rises from 89% to 95%. |
+| [SWaT × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-swat-demo-nemotron) | `atai-newton-omega-inference-api` + `atai-newton-omega-nvidia-nemotron` | The SWaT demo with NVIDIA Nemotron in place of C 2.6 for operator suggestions: Nemotron returns upstream / local / downstream action cards as JSON, checked in code against the plant topology and each stage's equipment, cached per anomaly set. |
+| [Wind turbine × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron) (Python/Flask) | `atai-newton-omega-inference-api` + `atai-newton-omega-nvidia-nemotron` | The Penmanshiel demo plus NVIDIA Nemotron fault briefs: when Omega flags a turbine, Nemotron compares the window with the healthy peer over the same hours and returns what changed, the likely cause and what to check. |
 
 RF, with `atai-newton-omegarf-inference-api` + `atai-newton-omegarf-data-prep` (staged quickstarts: data preflight, prepare, event preflight, embed, select on the library, test once):
 
@@ -173,7 +173,7 @@ cp -r skills/* your-project/.claude/skills/
 /atai-task-verification-agent                       # Recording + SOP -> per-step PASSED / FAILED / MISSING
 /atai-custom-agent                                  # Your own blueprint from existing agent nodes (Developer or Admin key)
 
-# Models — Direct Query API
+# Models — Direct Query API (deprecated)
 /atai-newton-omega-model-data-prep                  # Clean / split / featurize time-series before the Omega model
 /atai-newton-omega-model                            # Omega time-series embeddings + client-side KNN via /query
 /atai-newton-fusion-model                           # Multimodal (text/image/video) queries on the C 2.6 fusion model
@@ -199,7 +199,7 @@ cp -r skills/* your-project/.claude/skills/
 
 Two API surfaces, one per skill family.
 
-**Models — the Direct Query API.** One stateless POST to `/api/lens/query` per request: no session lifecycle, no batch jobs, no SSE plumbing.
+**Models — the Direct Query API (deprecated).** One stateless POST to `/api/lens/query` per request: no session lifecycle, no batch jobs, no SSE plumbing.
 
 ```
 Text:          POST /api/lens/query ───────────────────────────────► response
@@ -208,7 +208,7 @@ Video (.mp4):  Upload file → POST /api/lens/query + max_frames ─────
 Video frames:  POST /api/lens/query (frames + query_metadata) ──────► response
 ```
 
-**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline (`atai-newton-fusion-inference-api`); OmegaRF, one stateless POST per batch of RF events (`atai-newton-omegarf-inference-api`):
+**Models — the Inference API.** Omega 1.5 through a session that fixes the window length, all channels in one query (`atai-newton-omega-inference-api`); Newton C 2.6 and Fusion 1.0, one stateless POST per request, media inline or uploaded (`atai-newton-fusion-inference-api`); OmegaRF, one stateless POST per batch of RF events (`atai-newton-omegarf-inference-api`):
 
 ```
 Omega 1.5: POST /api/inference/sessions (window_size) ──► POST .../sessions/{id}/query per window ──► embeddings ──► local KNN
@@ -251,7 +251,7 @@ Fit (OSM, RED and AD Path 2: your own data):
 A session can report `completed` before its last output file is fully written: check that an
 output reaches its input's end before using it, as the agent skills' runners do.
 
-The reference scripts need **Python 3.11+** (CI tests 3.11, 3.12 and 3.13). The Model and Integration skills are built on the [official Archetype AI python client](https://github.com/archetypeai/python-client) (`pip install archetypeai`), declared in each skill's `references/requirements.txt`. So are the Interpretation, Label-Free AD, Omega Encoder, MGA and TVA agent skills. The other agent skills (OSM, RED and AD) still use a small standard-library HTTP helper of their own, and are moving to the client.
+The reference scripts need **Python 3.11+** (CI tests 3.11, 3.12 and 3.13). The Model and Integration skills are built on the [official Archetype AI python client](https://github.com/archetypeai/python-client) (`pip install archetypeai`), declared in each skill's `references/requirements.txt`. So are the Fine-tuning skills and the Interpretation, Label-Free AD, Omega Encoder, MGA, TVA, AD, RED, OSM and Custom Agent skills.
 
 ## API Base URL
 
@@ -270,7 +270,7 @@ const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '
 
 **A wrong prefix is the most common way to lose a run, because it says nothing:** a 404 comes back with an empty body, which the client raises as `ApiError: {}` — no status, no URL, no message. To tell a wrong path from a wrong key, repeat the call **without the auth header**: 404 means the route isn't registered, 401 means it exists and your key or scope is the problem.
 
-Note that `/api/query` is not a route. The Direct Query API keeps its `lens/` namespace at `/api/lens/query` — that is the current path, not a deprecated one. The python client deprecates the `client.lens` *accessor* in favour of `client.agents` for agent workflows; the HTTP route is unaffected.
+Note that `/api/query` is not a route. The Direct Query API keeps its `lens/` namespace at `/api/lens/query` — that is its only path, and it is deprecated since platform 2.0.1 in favour of `/api/inference/query`. The python client separately deprecates the `client.lens` *accessor* in favour of `client.agents` for agent workflows.
 
 ## License
 

@@ -7,8 +7,8 @@
 1. The frozen window's package (from embed_batch.py), deployed as **serving**.
 2. A serving session whose `values` set window_size and step_size to the frozen window. A
    session's values apply to it alone: one serving deployment can serve any window, a
-   session per window size. (Batch sessions refuse `values`: there, the window is set on
-   the blueprint copy.)
+   session per window size. (In batch the window is set on the blueprint copy, so every
+   file runs at the same one.)
 3. Each segment, in time order, sent as one `POST /api/agents/sessions/{id}/query`: one list
    per channel, `rows` numbers each. The answer is one record per window, `channel_0..N` in
    the order the lists were sent (not the column names), 768 numbers each. It is scored at

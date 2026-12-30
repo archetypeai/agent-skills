@@ -19,7 +19,7 @@ the first):
     independent image (before/after, multi-view). Max 16 images.
   * `multi_image: false` + a `query_metadata` block — the images are frames
     of ONE video; see video_query.py. Without query_metadata, a multi-image
-    request fails with 400 query_failed.
+    request fails with 500 query_failed.
 
 Usage:
     cp .env.example .env  # then fill in ATAI_API_KEY and ATAI_API_ENDPOINT

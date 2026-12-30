@@ -17,6 +17,7 @@ import pathlib
 import sys
 
 import pytest
+from fake_platform import atai_api, platform
 
 REFS = pathlib.Path(__file__).resolve().parent.parent / "references"
 SAMPLE = REFS / "sample_data" / "bearing_eval_set2_brg1_transition.csv"
@@ -42,16 +43,13 @@ def endpoint(monkeypatch):
 
 
 class FakeAPI:
-    """Stands in for atai_http.request, routing by method and path and recording calls.
-
-    Mocks the HTTP layer the runner drives, so the tests assert the lifecycle and stay
-    network-free."""
+    """Answers by method and path, and records the calls (see fake_platform)."""
 
     def __init__(self, routes):
         self.calls = []
         self.routes = routes
 
-    def __call__(self, method, url, body=None, idempotent=None):
+    def __call__(self, method, url, body=None):
         path = url.split("/api", 1)[1]
         self.calls.append((method, path, body))
         for (m, prefix), value in self.routes.items():
@@ -70,7 +68,7 @@ def test_endpoint_reduces_to_one_root(monkeypatch):
                      "https://x.test/v0.5/", "https://x.test/api",
                      "https://x.test/api/"):
         monkeypatch.setenv("ATAI_API_ENDPOINT", endpoint)
-        assert runner.agents() == "https://x.test/api/agents", endpoint
+        assert atai_api.api() == "https://x.test/api", endpoint
 
 
 def test_no_bundle_or_instance_calls():
@@ -98,8 +96,8 @@ def test_demo_is_copied_into_the_project_once(monkeypatch):
     api = FakeAPI({("GET", "/agents/blueprints?"): {"data": []},
                      ("POST", "/agents/blueprints/playground-ad/copy"):
                          lambda p, b: {"id": "blp_copy", "blueprint_key": b["blueprint_key"]}})
-    monkeypatch.setattr(runner, "request", api)
-    assert runner.demo_copy("prj_1")["id"] == "blp_copy"
+    with platform(api):
+        assert runner.demo_copy("prj_1")["id"] == "blp_copy"
     method, path, body = api.calls[-1]
     assert body == {"project_id": "prj_1", "blueprint_key": runner.COPY_KEY}
 
@@ -108,23 +106,23 @@ def test_existing_copy_is_reused(monkeypatch):
     """A second copy under the same key answers 409; the lookup needs ?project_id=,
     since a key registered in a project resolves only with it."""
     api = FakeAPI({("GET", "/agents/blueprints?"): {"data": [{"id": "blp_old", "blueprint_key": runner.COPY_KEY}]}})
-    monkeypatch.setattr(runner, "request", api)
-    assert runner.demo_copy("prj_1")["id"] == "blp_old"
-    assert api.calls == [("GET", f"/agents/blueprints?project_id=prj_1&key={runner.COPY_KEY}", None)]
+    with platform(api):
+        assert runner.demo_copy("prj_1")["id"] == "blp_old"
+    assert api.calls == [("GET", f"/agents/blueprints?limit=1000&key={runner.COPY_KEY}&project_id=prj_1", None)]
 
 
 def test_project_is_reused_by_name(monkeypatch):
     api = FakeAPI({("GET", "/projects"): {"data": [{"id": "prj_x", "name": "other"},
                                                      {"id": "prj_1", "name": runner.PROJECT}]}})
-    monkeypatch.setattr(runner, "request", api)
-    assert runner.project_id() == "prj_1"
+    with platform(api):
+        assert runner.project_id() == "prj_1"
 
 
 def test_scoring_threshold_comes_from_the_blueprint(monkeypatch):
     """Score at the threshold the blueprint labels at, so a Path 2 blueprint scores at its own."""
     api = FakeAPI({("GET", "/agents/blueprints/blp_1"): {"document": {"values": {"threshold": 1.215}}}})
-    monkeypatch.setattr(runner, "request", api)
-    assert runner.blueprint_threshold("blp_1") == 1.215
+    with platform(api):
+        assert runner.blueprint_threshold("blp_1") == 1.215
 
 
 # --------------------------------------------------------------------------
@@ -179,8 +177,8 @@ def test_failed_package_is_still_deleted(monkeypatch):
 def test_download_reports_empty_results(monkeypatch, capsys):
     """An all-invalid run reports `completed` with NO results. That emptiness
     is the tell, not the runtime."""
-    monkeypatch.setattr(runner, "request", FakeAPI({("GET", "/agents/sessions/ses_1/results"): {"data": []}}))
-    assert runner.download_results("ses_1", "/tmp/unused.csv") is None
+    with platform(FakeAPI({("GET", "/agents/sessions/ses_1/results"): {"data": []}})):
+        assert runner.download_results("ses_1", "/tmp/unused.csv") is None
     assert "EMPTY" in capsys.readouterr().out
 
 
@@ -290,8 +288,7 @@ def test_downloads_again_until_complete(tmp_path, monkeypatch):
         n["downloads"] += 1
         _write_ad(out, 431400.05 if n["downloads"] >= 3 else 400000.0)
 
-    monkeypatch.setattr(runner, "request", FakeAPI({("GET", "/agents/sessions/ses_1/results"):
-        {"data": [{"data": {"filename": "o.csv", "ref": "/api/files/fil_1/content"}}]}}))
+    monkeypatch.setattr(runner, "results", lambda sid: [{"data": {"filename": "o.csv", "ref": "/api/files/fil_1/content"}}])
     monkeypatch.setattr(runner, "fetch", fetch)
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
     assert runner.download_results("ses_1", str(out), str(inp))

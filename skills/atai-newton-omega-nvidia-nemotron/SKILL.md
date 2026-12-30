@@ -48,6 +48,10 @@ Omega runs as **Newton Omega 1.5** (`omega-embedding`) on the Inference API. Ope
 POST {API_BASE}/inference/sessions                {"model": "omega-embedding", "values": {"window_size": 256, "step_size": 256}}
 POST {API_BASE}/inference/sessions/{id}/query     {"model": "omega-embedding", "query": "", "events": [{"type": "data.numeric_array", "event_data": {"contents": [[...], [...]]}}]}
 POST {API_BASE}/inference/sessions/{id}/cancel    when done
+
+Authorization: Bearer $ATAI_API_KEY
+X-Atai-Client: agent_skills
+Content-Type: application/json
 ```
 
 `OmegaSession` in [`_common.py`](references/_common.py) wraps this: it opens the session, reopens it on HTTP 409 `session_not_running`, and cancels it on exit. Everything else about the call — window length, the shared scaler, the 2 MiB request cap, session limits — is in [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).
@@ -91,7 +95,7 @@ OpenAI-compatible, so any OpenAI client works with `base_url=https://integrate.a
 - **Key:** create one at https://build.nvidia.com/settings/api-keys (free NVIDIA Developer Program). An **NGC key** — the one used to pull NVIDIA containers — also starts with `nvapi-` but returns **403** on every hosted model.
 - **Model:** `nvidia/nemotron-3.5-super-vl-120b-a12b` is the default here (~0.5 s for a short reply with reasoning off, ~2–3 s for a brief). Override with `NEMOTRON_MODEL`. On the bearing brief (2026-12-01, two runs each) it was the only current model that returned valid JSON and read the numbers correctly both times: `nemotron-3.5-lightning-30b-a3b` returned malformed JSON once and misread a peak value, and `nemotron-3.5-bolt-e4b` said the crest factor rose when it fell.
 - **Reasoning off:** Nemotron 3 switches its reasoning trace off through `chat_template_kwargs: {"enable_thinking": false}`. A `/no_think` line in the system prompt is **ignored** — measured: 42 reasoning tokens with `/no_think`, 0 with the template flag.
-- **Models get retired.** `nvidia/nemotron-3-super-120b-a12b`, this skill's earlier default, returns **410 Gone** since 2026-10-03, and `nvidia/nvidia-nemotron-nano-9b-v2` since 2026-08-26. Some listed models also return **404** for a given account. Run `check_nemotron.py` before you build.
+- **Models get retired.** `nvidia/nemotron-3-super-120b-a12b`, this skill's earlier default, returns **410 Gone** since 2026-10-03, and `nvidia/nvidia-nemotron-nano-9b-v2` since 2026-08-26. Some listed models also return **404** for a given account: `nvidia/nemotron-3-ultra-550b-a55b`, the demos' earlier default, did on 2026-12-29. Run `check_nemotron.py` before you build.
 - **Free tier:** about 40 requests/minute, for development and prototyping. Cache (below) and you'll stay far under it.
 - **Diagnostics that don't prove anything:** `GET /v1/models` needs no key, and a retired model returns 410 before the key is checked — neither tells you the key works. Only a successful chat call does.
 
@@ -101,6 +105,85 @@ OpenAI-compatible, so any OpenAI client works with `base_url=https://integrate.a
 | 404 | Model not available to your account |
 | 410 | Model retired — pick a current one |
 | 429 | Rate limited — cache and back off |
+
+## In Python, or in another language
+
+Two services, two sets of headers. Every **Archetype** call names this skill with `X-Atai-Client: agent_skills`; **NVIDIA** calls carry only the NVIDIA key. Never send either key, or the Archetype header, to the other service.
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), for the Omega side. Call Nemotron with any HTTP or OpenAI-compatible client:
+
+```python
+import json, urllib.request
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")   # API_BASE ends in /api
+
+def post(path, body=None, **kwargs):
+    return client.requests_post(f"{API_BASE}{path}", data_payload=json.dumps(body) if body else b"",
+                                additional_headers={"Content-Type": "application/json"}, **kwargs)
+
+session = post("/inference/sessions", {"model": "omega-embedding", "values": {"window_size": 256, "step_size": 256}})["id"]
+try:
+    out = post(f"/inference/sessions/{session}/query", {
+        "model": "omega-embedding", "query": "",
+        "events": [{"type": "data.numeric_array", "event_data": {"contents": window}}],   # [channels x 256]
+    }, idempotent=True)["response"]
+    assert out["success"]
+    vector = out["response"][0]            # channels x 768 values, for your KNN
+finally:
+    post(f"/inference/sessions/{session}/cancel")
+
+# ... KNN gives a verdict; send that and plain statistics, never `vector`
+request = urllib.request.Request(
+    "https://integrate.api.nvidia.com/v1/chat/completions",
+    data=json.dumps({
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": json.dumps(facts)}],
+        "temperature": 0.2, "max_tokens": 800,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }).encode(),
+    headers={"Authorization": f"Bearer {NVIDIA_API_KEY}", "Content-Type": "application/json"},
+)
+with urllib.request.urlopen(request, timeout=60) as response:
+    reply = json.load(response)["choices"][0]["message"]["content"]
+```
+
+**Any other language:** there is no official Archetype client. Send the HTTP calls in this file. From a server route in JavaScript:
+
+```js
+const post = async (url, headers, body) => {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: body && JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`${url}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
+const atai = { Authorization: `Bearer ${ATAI_API_KEY}`, 'X-Atai-Client': 'agent_skills' };
+
+const { id } = await post(`${API_BASE}/inference/sessions`, atai, {
+  model: 'omega-embedding', values: { window_size: 256, step_size: 256 },
+});
+const { response } = await post(`${API_BASE}/inference/sessions/${id}/query`, atai, {
+  model: 'omega-embedding', query: '',
+  events: [{ type: 'data.numeric_array', event_data: { contents: window } }],   // [channels x 256]
+});
+if (!response.success) throw new Error('window shorter than the session window_size?');
+const vector = response.response[0];       // channels x 768 values, for your KNN
+await post(`${API_BASE}/inference/sessions/${id}/cancel`, atai);
+
+const chat = await post('https://integrate.api.nvidia.com/v1/chat/completions',
+  { Authorization: `Bearer ${NVIDIA_API_KEY}` }, {
+    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: JSON.stringify(facts) }],
+    temperature: 0.2, max_tokens: 800,
+    chat_template_kwargs: { enable_thinking: false },
+  });
+const reply = chat.choices[0].message.content;
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back.
 
 ## Prompting for operator text
 
@@ -152,12 +235,12 @@ Bearing 1 is the one that failed in IMS Set 2 (outer race) — Nemotron picked i
 
 ## Worked demos
 
-Two full apps built with this skill's Nemotron side. Start from the key files — they're short and self-contained. Their Omega side predates the Inference API, so for a new app take the Omega side from the Inference API versions of the same demos — [wind turbine](https://github.com/archetypeai/archetypeai-wind-turbine-demo-inference-api) and [SWaT](https://github.com/archetypeai/archetypeai-swat-demo-inference-api) (one Omega 1.5 session, all channels per query) — and the Nemotron side from the files below.
+Two full apps built with this skill's Nemotron side. Start from the key files — they're short and self-contained. Both run Omega 1.5 through one Inference API session, with all channels in each query.
 
 | Demo | Omega side | Nemotron side | Key files |
 |---|---|---|---|
 | [SWaT × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-swat-demo-nemotron) (SvelteKit) | Per-stage KNN: normal / attack for six plant stages | Upstream / local / downstream **operator action cards** as a JSON array; topology + equipment checks in code; cached per anomaly set | [`nemotron.js`](https://github.com/archetypeai/archetypeai-swat-demo-nemotron/blob/main/src/lib/server/nemotron.js) (client) · [`api/suggestions/+server.js`](https://github.com/archetypeai/archetypeai-swat-demo-nemotron/blob/main/src/routes/api/suggestions/+server.js) (prompt, validation, cache) |
-| [Wind turbine × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron) (Python/Flask) | Per-window KNN: healthy / fault, WT01 vs WT09 | **Fault brief** comparing the flagged turbine with its healthy peer over the same hours; streamed as an SSE event. Correctly pointed to the pitch system for WT09's real 23 h pitch-circuit stop, without seeing the status log | [`nemotron_client.py`](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron/blob/main/nemotron_client.py) (stats, prompt, validation) · [`app.py`](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron/blob/main/app.py) (async brief jobs, SSE) |
+| [Wind turbine × NVIDIA Nemotron](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron) (Python/Flask) | Per-window KNN: healthy / fault, WT01 vs WT09 | **Fault brief** comparing the flagged turbine with its healthy peer over the same hours; streamed as an SSE event. In an earlier version it pointed to the pitch system for WT09's real 23 h pitch-circuit stop, without seeing the status log | [`nemotron_client.py`](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron/blob/main/nemotron_client.py) (stats, prompt, validation) · [`app.py`](https://github.com/archetypeai/archetypeai-wind-turbine-demo-nemotron/blob/main/app.py) (async brief jobs, SSE) |
 
 Which pattern to copy:
 
@@ -209,5 +292,6 @@ skills/atai-newton-omega-nvidia-nemotron/
 │       ├── bearing_incoming.csv    ← two held-out windows (healthy, degraded)
 │       └── README.md               ← attribution + layout
 └── tests/
-    └── test_references.py    ← network-free unit tests (python -m pytest)
+    ├── test_references.py    ← network-free unit tests (python -m pytest)
+    └── test_http_contract.py ← the HTTP calls in this file against the live APIs (ATAI_LIVE=1)
 ```

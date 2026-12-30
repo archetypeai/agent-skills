@@ -9,9 +9,9 @@ description: >
   values on a copy, package it, deploy it in batch or for serving, and run
   sessions on Agent Lifecycle 2.0; and, when the graph has a head to fit and
   you have labelled data, optimize it, promote the best trial and eval it once.
-  Needs a Developer or Admin key: developers can create blueprints on
-  production since December 2026. Covers reading the node registry
-  (`GET /agents/nodes/registry`: keys, ports, types, config schemas), the
+  Needs a Developer or Admin key on a full account: the free trial can't
+  create blueprints. Covers reading the node registry
+  (`GET /agents/nodes/registry`: keys, ports, types, config fields), the
   blueprint layout (`values`, `models`, `connectors`, `nodes`, `graph.edges`,
   `metrics`, `${values.x}`, `${required}`), a local pre-check of keys and
   ports, what the platform refuses at create and why, batch vs serving (a
@@ -41,9 +41,13 @@ blueprint.yaml ─► check ─► create (in a project) ─► copy with values
 
 > **Developer or Admin key.** `POST /agents/blueprints` needs the Developer or Admin role
 > in a project you can modify; developers can create on production since December 2026
-> (verified with a Developer key on 2026-12-02/03). Creating blueprints may not be
-> available to free-trial organizations. Everything after create (copy, package, deploy,
-> sessions) is ordinary.
+> (verified with a Developer key on 2026-12-02/03). Everything after create (copy, package,
+> deploy, sessions) is ordinary.
+>
+> **Not on the free trial.** There the create answers 403 `capability_locked` ("Creating
+> blueprints is not available in the free trial", 2026-12-28), and a graph of your own has no
+> other route in. What does work there: copying one of the platform's own agents with your
+> `values`, and fitting it on your data (the OSM, RED and AD skills, Path 2).
 
 > **Verified on production** (`https://platform.u1.archetypeai.app/api`), **2026-11-20**,
 > with `references/custom_agent.py` and an admin key:
@@ -53,15 +57,21 @@ blueprint.yaml ─► check ─► create (in a project) ─► copy with values
 > | `omega-embed-stats.yaml` on `synthetic_2ch_100hz.csv` | 15 windows in 46 s; 768-d embedding and 3 statistics per channel | deployment ready in 6 s, 15/15 windows match batch, median 0.24 s / query |
 > | `omega-ad-custom.yaml` on the TEP roles: optimize → promote → eval | `delivery_01.csv`: 835 windows in 46 s | validation macro-F1 0.8417, test 0.7462 (Step 6) |
 > | `newton-c-video-summary(-batch).yaml` on `three_steps.mp4` | `-batch` variant: 368 s (C 2.6 download 2 min 36 s, load 44 s, on GPU), 3 timestamped steps | plain variant: deployment ready in 197 s, same 3 steps, 15.2 s / query |
+>
+> **Again on 2026-12-29**, with a Developer key, before and after the script moved to the
+> official Python client: the embeddings (batch and serving), the anomaly detector
+> (optimize → promote → eval → batch) and the video in batch gave the same results. Jobs
+> took longer that day, waiting in the queue (batch 4–21 min).
 
 ## Quick start
 
 ```sh
 cd references
+pip install -r requirements.txt  # the official python client
 cp .env.example .env            # ATAI_API_ENDPOINT + a Developer or Admin ATAI_API_KEY
 
 python custom_agent.py registry                         # what you can build with
-python custom_agent.py registry OmegaEncoderNode        # one node: ports, config schema, defaults
+python custom_agent.py registry OmegaEncoderNode        # one node: ports, config fields, defaults
 python custom_agent.py check blueprints/omega-embed-stats.yaml
 
 python custom_agent.py create blueprints/omega-embed-stats.yaml --key my-omega-embed-stats \
@@ -74,23 +84,89 @@ python custom_agent.py cleanup
 
 `create` makes a project the first time (or takes `--project prj_…`), and every step writes its IDs to `custom_agent_state.json`, so the next step picks them up. Use `--state other.json` per agent.
 
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client)
+(26.12.7.0 or later), as `custom_agent.py` does:
+
+```python
+from archetypeai import ArchetypeAI
+
+root = "https://platform.u1.archetypeai.app"
+client = ArchetypeAI(api_key, api_endpoint=f"{root}/api", client="agent_skills")
+agents = client.agents
+nodes = agents.get_node_registry()["nodes"]                         # Step 1
+
+# Step 3: create the blueprint, pin its values on a copy, package the copy
+project = client.projects.create("Custom Agents")["id"]
+template = agents.blueprints.create("my-agent-template", yaml_document=open("my-agent.yaml").read(), project_id=project)["id"]
+values = {"timestamp_column": "timestamp", "data_columns": ["sensor_a", "sensor_b"]}
+blueprint = agents.blueprints.copy(template, project, "my-agent", overrides={"values": values})["id"]
+package = agents.packages.create(blueprint, name="my-agent")["id"]
+agents.packages.wait_until_ready(package)
+
+# Step 4: batch, a session per file
+batch = agents.deployments.create(package, kind="batch")["id"]
+agents.deployments.wait_until_ready(batch)
+file_id = client.files.local.upload("sensors-20261229.csv")["file_id"]   # uploaded under its own name
+session = agents.sessions.create(batch, source=[{"type": "file", "id": file_id, "format": "csv"}])["id"]
+job = agents.sessions.get(session).get("job_id")                    # its events tell a failure first (Step 4)
+events = agents.requests_get(f"{root}/api/batch/jobs/{job}/events", params={"limit": 100})["data"]   # no client method
+agents.sessions.wait_until_done(session)
+ref = agents.sessions.get_results(session)["data"][0]["data"]["ref"]     # a root path: no client method either
+output = client.files.local.requests_download(f"{root}{ref}").content
+
+# Step 5: serving, a window per query
+serving = agents.deployments.create(package, kind="serving")["id"]
+agents.deployments.wait_until_ready(serving)
+live = agents.sessions.create(serving)["id"]
+agents.sessions.wait_until_running(live)
+answer = agents.sessions.query(live, {"query": "", "events": [
+    {"type": "data.numeric_array", "event_data": {"contents": [[...], [...]]}}]})   # a list per channel
+
+# Step 6: trainable graphs only
+opt = agents.optimizations.create(template, objective=None, primary="anomaly.macro_f1", max_trials=4,
+                                  search_space={"parameters": search_space}, overrides={"values": values},
+                                  training_examples=training, validation_examples=validation)["id"]
+agents.optimizations.wait_until_done(opt)
+trials = agents.optimizations.list_trials(opt, limit=100)["data"]   # each one's objective_value
+promoted = agents.optimizations.promote_trial(opt, best["id"], blueprint_key="my-agent-best", name="my agent")["id"]
+ev = agents.evals.create(promoted, test, emit_predictions=True)["id"]
+report = agents.evals.wait_until_done(ev)["metrics_report"]
+```
+
+**Where the client differs from the HTTP calls below:**
+- **Errors:** a refusal raises `ApiError` (a `ValueError`) with `status_code` and the platform's
+  `code`; no answer at all raises `ApiConnectionError`, a subclass with `status_code` `None`.
+- **Retries:** a GET or DELETE is sent again on a 408, 429 or 5xx, or a dropped connection, up to
+  3 attempts. A create is sent again only when it never reached the server or was refused with a
+  `Retry-After`; otherwise `may_have_succeeded` says it may have been applied, so list before
+  sending it again. `custom_agent.py`'s `call` waits out longer outages, up to 10 minutes.
+- **`objective=None`:** `optimizations.create` requires the argument; pass `primary` for the metric.
+
+**Any other language** (a web app, a TypeScript or Go service): there is no official client. Send
+the HTTP calls in this file as written, under `{root}/api`, with `Authorization: Bearer <key>` and
+`X-Atai-Client: agent_skills`. **Never guess client method names from the HTTP examples, or HTTP
+bodies from the client.**
+
 ## Step 1 — Know what you can build with: the node registry
 
-`GET /agents/nodes/registry` lists every node and connector on the platform you're on. Each entry has a `key`, a `description`, a `contract` (named input and output **ports**, each with a **type**), a `config_schema` and a `default_config`. **Registries differ between environments**, so build against the one you'll deploy to; `references/node-registry.prod.json` is production's on 2026-12-03 (46 nodes, 15 connectors; 2026-11-20 had 34 and 8).
+`GET /agents/nodes/registry` lists every node and connector on the platform you're on. Each entry has a `key`, a `description` and `usage` notes, a `contract` (named input and output **ports**, each with a **type**; `ports_from_config: true` when the config names them), a `config` (each field's `name`, `type`, `default`, whether it's `required`), and `requires_training` and `supports_serving`. (Until December 2026 the fields were `config_schema` and `default_config`.) **Registries differ between environments**, so build against the one you'll deploy to; `references/node-registry.prod.json` is production's on 2026-12-29 (55 nodes, 15 connectors; 2026-12-03 had 46 and 15).
 
 | Group | Production keys (in → out types) |
 |---|---|
 | Sources | `RecordsSource` (→ Record), `MultiModalSource` (→ `text`: Text, `video`: VideoRef), `TextSource`, `ConversationSource` (serving chat), `DetectionSource` (→ Detection), `SignalsSource`, `AudioSource` (serving) |
 | Sinks | `RecordsSink` (Record), `TextSink` (Text), `DetectionSink` (Detection, JSON files), `ModelOutputSink` (Text), `ConversationSink`, `SignalsSink`, `AudioSink`, `MultiheadClassifierSink` |
 | Sensor prep | `ValueInterpolationNode` (Record → Record), `WindowingNode` (Record → Window), `InWindowsInterpolationNode`, `SamplingRateValidationNode`, `LimitValuesValidationNode` (Window → Window), `WindowNormalizeNode` (Window → Window, per-window z-score or min-max), `FlattenWindowsNode` (Window → Record) |
-| Sensor models / features | `OmegaEncoderNode` (Window → Record, 768-d per channel), `ChannelFeaturesNode` (Window → Record), `OmegaTokenizerNode` (serving, SignalRequest → SignalAnswer) |
-| Classical heads | `ClassifierNode`, `MultiheadClassifierNode`, `ClassifierFittingNode`, `AnomalyDetectorNode`, `OutlierDetectorNode`, `AnomalyEventsFormatNode`, `InvalidSplitterNode`; after a head: `ScoreBlendNode` (weighted sum of score streams), `SignalSmoothingNode`, `TemporalSmoothingNode`, `SegmentAggregationNode` (Record → Record) |
+| Sensor models / features | `OmegaEncoderNode` (Window → Record, 768-d per channel), `ChannelFeaturesNode` (Window → Record), `OmegaTokenizerNode` (serving, SignalRequest → SignalAnswer), `OmegaSignalEncoderNode` (the same types), `EmbeddingPoolingNode` (Record → Record), `OmegaRfEncoderNode` (RF columns, Record → Record), `OmegaRfNode` (serving, SignalRequest → SignalAnswer) |
+| Per-file, no training (batch only, Record → Record) | `StateDiscoveryNode`, `ClusteringNode`, `PcaNode`, `BlockScaleNode` |
+| Classical heads | `ClassifierNode`, `MultiheadClassifierNode`, `ClassifierFittingNode`, `AnomalyDetectorNode`, `OutlierDetectorNode`, `AnomalyEventsFormatNode`, `InvalidSplitterNode`; after a head: `SignalSmoothingNode`, `TemporalSmoothingNode`, `SegmentAggregationNode` (Record → Record) |
 | Capture + interpretation | `DetectionCaptureNode` (`in`: Record, `raw`: Window → `out`: Record, `capture`: Detection), `InterpretationPromptGeneratorNode` (Detection → MultiModalPrompt), `InterpretationAgentNode` (MultiModalPrompt → Text) |
 | Video / audio | `VideoReaderNode` (VideoRef → VideoFrame), `VideoPreprocessorNode` (→ VideoPatch), `ImageReaderNode`, `CropRectangleNode` (DecodedImage → DecodedImage), `AudioReaderNode` (VideoRef → Audio), `WhisperModelNode` (→ AudioTranscript), `TranscribeNode` (serving) |
 | Prompts | `ManualGenerationPromptGeneratorNode`, `TaskVerificationPromptGeneratorNode`, `ChatPromptGeneratorNode` (→ MultiModalPrompt), `PrepareSOPNode` |
 | LLMs | `NewtonCModelNode` (C 2.5 / 2.6), `NewtonFusionModelNode` (MultiModalPrompt → Text), `NewtonGeneratorNode` (serving chat) |
 | Parsers | `ManualGenerationResultsParserNode`, `TaskVerificationResultsParserNode` (Text → Record) |
-| Plumbing | `TeeNode` (copy to N named ports), `ConcatColumnsNode` (row-zip N ports), `SplitterNode` (left/right), `RouteNode`, `MergeNode`, `InterleaveNode` (generic `'a`) |
+| Plumbing | `TeeNode` (copy to N named ports), `ConcatColumnsNode` (row-zip N ports), `SelectColumnsNode` and `RenameColumnsNode` (Record → Record), `SplitterNode` (left/right), `RouteNode`, `MergeNode`, `InterleaveNode` (generic `'a`) |
 
 `python custom_agent.py registry` prints this table live; `registry <Key>` prints one node in full, which is how you find its config fields (e.g. `WindowingNode`: `window_size`, `step_size`, `compaction_threshold`).
 
@@ -115,7 +191,7 @@ Rules that matter:
 
 1. **One source; one sink for serving, one or more for batch.** Connectors go under `connectors`. Two sources register but cannot run: a batch session with two named sources is refused, and serving answers "needs exactly one source and one sink". Batch runs several sinks: a detector writing its per-window CSV and a `DetectionSink` of captures ran on production on 2026-12-02.
 2. **Port names come from the contract**: `source.out`, `window.in`, `MultiModalSource`'s `text` and `video`, `SplitterNode`'s `left` and `right`. `TeeNode` and `ConcatColumnsNode` take their port names from `config.ports` (`ports: [emb, feat]` gives `tee.emb`, `tee.feat`, `fuse.emb`, `fuse.feat`).
-3. **Types must match along each edge**: Window into a Window input, Record into a Record input. The platform checks this at create and refuses mismatches, e.g. feeding a classifier's records into an LLM: `incompatible contracts on edge classifier.out -> newton_c.in: MultiModalPrompt cannot accept values of Record`. There is no records → prompt node on production, so an "Omega verdict → LLM explanation" agent can't be built as one graph today; do the second half client-side.
+3. **A port takes one edge**: split a stream with a `TeeNode`, join streams with a `ConcatColumnsNode`; a second edge on a port is refused ("already wired"). **Types must match along each edge**: Window into a Window input, Record into a Record input. The platform checks this at create and refuses mismatches, e.g. feeding a classifier's records into an LLM: `incompatible contracts on edge classifier.out -> newton_c.in: MultiModalPrompt cannot accept values of Record`. There is no records → prompt node on production, so an "Omega verdict → LLM explanation" agent can't be built as one graph today; do the second half client-side.
 4. **`values` are the interface.** Reference them as `${values.x}` anywhere in config. Leave inputs you can't know in advance as `null` (`timestamp_column`, `data_columns`) and pin them on a copy (Step 3).
 5. **Models by name** in `models:` (`newton-omega-1-5-safetensors`, `newton-c-2-6-8b`, `newton-fusion-1-0`, `whisper-base` on production), referenced as `${models.x}`.
 
@@ -133,7 +209,7 @@ The platform's own validation at create is the authority (it also checks types a
 
 ```sh
 A=https://platform.u1.archetypeai.app/api
-H=(-H "Authorization: Bearer $ATAI_API_KEY" -H "Content-Type: application/json")
+H=(-H "Authorization: Bearer $ATAI_API_KEY" -H "X-Atai-Client: agent_skills" -H "Content-Type: application/json")
 
 PRJ=$(curl -s -X POST "$A/projects" "${H[@]}" -d '{"name":"Custom Agents"}' | jq -r .id)
 
@@ -151,6 +227,7 @@ PKG=$(curl -s -X POST "$A/agents/packages" "${H[@]}" \
 | Refusal | Meaning |
 |---|---|
 | 403 `forbidden` | the key lacks the Developer or Admin role in that project |
+| 403 `capability_locked` | a free-trial organization: it can't create blueprints |
 | 400 `project_required` | no `project_id`: every blueprint lives in a project |
 | 400 "incompatible contracts on edge …" | a type mismatch (rule 3) |
 | 409 | `blueprint_key` already used in the org: keys are unique per org, so version them (`my-agent-v2`) |
@@ -169,7 +246,7 @@ python custom_agent.py batch --input clip.mp4 --out results/        # video: Mul
 What it does, and the details that bite:
 
 1. **Batch deployment** `POST /agents/deployments {"package_id", "kind": "batch"}`: holds no worker; reuse it for every file.
-2. **Upload.** CSV: `POST /files/uploads/initiate` → `PUT` the presigned URL → `POST /files/uploads/{id}/complete`; the session references the file by **name**. Video: multipart `POST /files`; reference the returned `file_id`. File names are unique per org, so add a timestamp.
+2. **Upload.** Multipart `POST /files` for a CSV or a video; reference the returned `file_id`, which is the file's name. Names are unique per org, and a repeat replaces the first file, so add a timestamp.
 3. **Session** `POST /agents/sessions {"deployment_id", "connectors": {"source": [{"type": "file", "id": <name or file_id>, "format": "csv" | "mp4"}]}}`.
 4. **Watch the job, not just the session.** A batch session can stay `running` with `error: null` after its pod failed. Read `GET /batch/jobs/{job_id}/events`: any `ERROR` event means it's over (the script then cancels the session and prints the events).
 5. **Results** `GET /agents/sessions/{id}/results`: each `data.ref` is a root path (`/api/…`); fetch it from the host root, not from `…/api`.
@@ -280,15 +357,15 @@ For Fusion, swap the model node and model name (`NewtonFusionModelNode`, `newton
 ## Cleanup
 
 ```sh
-python custom_agent.py cleanup              # cancel open sessions, stop the batch deployment
+python custom_agent.py cleanup              # delete the sessions (open ones cancelled first) and the batch deployment
 python custom_agent.py cleanup --packages   # and delete the package
 ```
 
-`DELETE /agents/deployments/{id}` on a stopped batch deployment can answer 404; a stopped batch deployment holds no worker, so it's harmless. Blueprints and projects stay until you delete them.
+Download the results first: a deleted session's outputs can't be listed again. Blueprints, optimizations, evals, uploaded files and the project stay until you delete them.
 
 ## Checklist
 
-- [ ] Developer or Admin key; `GET /agents/sessions?limit=1` answers 200 (Lifecycle 2.0)
+- [ ] Developer or Admin key on a full account (not the free trial); `GET /agents/sessions?limit=1` answers 200 (Lifecycle 2.0)
 - [ ] Every node key and port is in the registry of the environment you deploy to (`check`)
 - [ ] One source; one sink for serving (batch may have more); batch graphs end in a `RecordsSink`
 - [ ] Inputs left `null` in the template are pinned on the copy you package

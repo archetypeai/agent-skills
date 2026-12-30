@@ -49,7 +49,7 @@ from archetypeai.api_client import ArchetypeAI  # noqa: E402
 def _capturing_post(payload: dict, store: dict):
     """Return a fake ArchetypeAI.requests_post that records its args and returns `payload`."""
 
-    def _requests_post(self, api_endpoint, data_payload, additional_headers={}):
+    def _requests_post(self, api_endpoint, data_payload, additional_headers={}, idempotent=False):
         store.update(
             url=api_endpoint,
             json=json.loads(data_payload),

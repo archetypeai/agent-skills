@@ -9,11 +9,10 @@ description: >
   including a web app over images or videos (build its UI with
   `atai-design-system`) — for Newton
   Fusion 1.0, or to call Newton through an OpenAI SDK. Covers the request
-  shape per modality and endpoint, inline media (no uploads), the 224 px /
-  16-frame input, the ~60 s limit, Fusion's reasoning, and model choice.
-  Do NOT use when the user asks for the Direct Query API, or needs uploaded
-  files, full-resolution images, more than 16 video frames, or long
-  answers (`atai-newton-fusion-model`). Do NOT use for numeric time-series
+  shape per modality and endpoint, inline and uploaded media, the default
+  448 px / 16-frame input and the session that raises it, the ~60 s limit, Fusion's reasoning, and model choice.
+  Do NOT use when the user asks for the Direct Query API, or needs
+  answers that take over ~60 s (`atai-newton-fusion-model`). Do NOT use for numeric time-series
   (sensor CSVs), even when the user only asks for the Inference API: that's
   `atai-newton-omega-inference-api`. For a folder with both, use the two
   skills together.
@@ -21,7 +20,7 @@ description: >
 
 # Newton C 2.6 and Fusion 1.0 on the Inference API
 
-One stateless POST per request, for text, an image, or a short video, against Newton C 2.6 or Newton Fusion 1.0. No session, no batch pipeline, no SSE.
+One stateless POST per request, for text, an image, or a short video, against Newton C 2.6 or Newton Fusion 1.0. No batch pipeline, no SSE; a session only to [read more frames or bigger images](#sessions-more-frames-bigger-images).
 
 ## Which Fusion skill?
 
@@ -31,15 +30,15 @@ During the move from the Direct Query API to the Inference API, there are two sk
 |---|---|---|
 | API | Inference API (`/api/inference/*`) | Direct Query API (`/api/lens/query`) |
 | Models | Newton C 2.6 (`newton-c-2.6`), Newton Fusion 1.0 (`newton-fusion-1.0`) | Newton C 2.6 (`Newton::c2_6_8b_fp8_260424d7a55d5e`) |
-| Images | Inline data URIs on Chat Completions / Responses; resized to 224 × 224 | Uploaded files or inline events, at full resolution |
-| Video | Inline clip under ~1.4 MB; 16 frames at 224 px | Uploaded clip; `max_frames` up to 64 |
-| Uploaded files | Refused | Yes |
-| Long answers | Stopped at ~60 s | No limit seen |
-| Use when | The user asks for the Inference API, Model Serving, Fusion 1.0 or an OpenAI SDK, and the inputs fit the limits above | The user asks for the Direct Query API, or needs any of the inputs this skill can't take |
+| Images | Inline or uploaded, on all three endpoints; resized to 448 × 448, or not resized in a [session](#sessions-more-frames-bigger-images) | Uploaded files or inline events, at full resolution |
+| Video | Inline (under ~1.4 MB) or uploaded; 16 frames at 448 × 448, up to 128 in a session | Uploaded clip; `max_frames` up to 64 |
+| Uploaded files | By `fil_` uid | By filename |
+| Long answers | Stopped at ~60 s (about 3,600 tokens) | No limit seen |
+| Use when | The user asks for the Inference API, Model Serving, Fusion 1.0 or an OpenAI SDK, and the inputs fit the limits above | The user asks for the Direct Query API, or needs longer answers |
 
-These are the **current limitations as of November 15, 2026, on production**; see [Migrating from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query#current-limitations) for the up-to-date list.
+These are the **limitations we measured on production on December 29, 2026**. The platform guide, [Migrating from the Direct Query API](https://docs.archetypeai.app/api-reference/inference/migrate-from-direct-query#current-limitations), covers the same ground.
 
-**Accounts:** the free trial (`try.archetypeai.app`) serves neither this API's models nor the Direct Query API; both skills need a production account.
+**Accounts:** production only. The free trial (`try.archetypeai.app`) doesn't serve these models: `/inference/query` answers `503 unavailable`, "no ready replica", for both (2026-12-29), and retrying doesn't help. It doesn't serve the Direct Query API either. (Omega does work there: [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md).)
 
 ## When to Apply
 
@@ -50,7 +49,7 @@ These are the **current limitations as of November 15, 2026, on production**; se
 - Calling Newton through an OpenAI SDK (Chat Completions or Responses)
 
 **Do not use this skill when**:
-- The user asks for the Direct Query API, or the inputs need uploads, full resolution, more than 16 frames or long answers — use [`atai-newton-fusion-model`](../atai-newton-fusion-model/SKILL.md)
+- The user asks for the Direct Query API, or the task needs answers that take over ~60 s — use [`atai-newton-fusion-model`](../atai-newton-fusion-model/SKILL.md)
 - The workload is live, streaming video → text from a long-running camera feed (a session-based activity monitor is the right shape)
 - The workload is a large multi-file batch job
 - The task is time-series classification via embeddings ([`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md))
@@ -60,31 +59,31 @@ These are the **current limitations as of November 15, 2026, on production**; se
 | | `newton-c-2.6` | `newton-fusion-1.0` |
 |---|---|---|
 | Size | 8B, dense (every parameter used for every token) | 35B mixture-of-experts, ~3B used per token |
-| Reasoning step | None | Yes: replies open with a `<think>` block (see [Fusion Reasoning](#fusion-reasoning)) |
-| Text-only latency | ~2–4 s | ~16–40 s (it always reasons on text) |
+| Reasoning step | None | Yes, when it decides to (see [Fusion Reasoning](#fusion-reasoning)) |
+| Text-only latency | ~1–2 s | ~1–2 s when it answers directly, 30–50 s when it reasons |
 | Image / video latency | ~1–4 s | ~1–3 s without reasoning |
-| Extra handling | None | Strip `<think>`; larger budget when it reasons |
+| Extra handling | None | Separate the reasoning from the answer; larger budget |
 
 1. **Default to C 2.6.** It is smaller and predictable, needs no reasoning handling, and is the same model as the Direct Query API's C 2.6, so switching code over is simplest.
 2. **Try Fusion when the task needs judgement over several steps** — counting, comparing, following a procedure, explaining why — **and C 2.6's answers are wrong on your data.** Use its reasoning mode when accuracy matters more than speed.
 3. **Decide on your own inputs, not on this table.** Run [`compare_models.py`](references/compare_models.py) on 10–20 inputs that look like your workload and read the answers side by side.
 
-What we saw on the assembly clip's step-by-step PASS/FAIL check (31 s, ground truth: all three steps PASS; measured on 2026-11-07, from the same 16 frames at 224 px the inline clip gives). Verdicts were identical on each of 3 runs:
+What we saw on the assembly clips' step-by-step PASS/FAIL check (production, 2026-12-29, 16 frames, `/query`, 3–4 runs each):
 
-| Steps correct | Full clip | Cropped to the work area | Split into one piece per step |
+| Steps judged correctly | All 3 steps done, clip 448 px high | Same clip, 360 px high | Step 3 skipped, clip 448 px high |
 |---|---|---|---|
-| `newton-c-2.6` | 1/3 | 1/3 | 1/3 |
-| `newton-fusion-1.0` | 0/3 | 2/3 | **3/3** |
-| Fusion + reasoning | 1/3 | 2/3 | **3/3** |
+| `newton-c-2.6` | 3/3 every run | 2/3 every run | 3/3 every run |
+| `newton-fusion-1.0` | 3/3 every run | 3/3, 2/3, 3/3 | 3/3 every run |
+| Fusion, no `/no_think` | 3/3 every run | 3/3 every run | 3/3 every run |
 
-- **Fusion was limited by its input:** zooming in helped, and giving each step its own 16 frames solved it.
-- **C 2.6 was limited by perception, not frames.** On an 8 s piece showing only the wrench step it answered that the wrench was used "to loosen the blue cap, not tighten it".
-- So for fine-grained procedure checks, use Fusion and [split the clip](#video) so each part of the action gets the full frame budget. One clip is not a benchmark — confirm on your own.
+- **Resolution decided it, not the model.** Keep clips at 448 px or more on the short side. On the smaller copy, C 2.6 said the wrench step was skipped when it wasn't.
+- Sent one piece per step (448 px high), all three were also right every run. [Split the clip](#video) when a step is too brief for one frame every ~2 s.
+- Two clips are not a benchmark — confirm on your own.
 
 ## Endpoints
 
 ```
-POST {API_BASE}/inference/query               Direct Query shape (text, video)
+POST {API_BASE}/inference/query               Direct Query shape (text, image, video)
 POST {API_BASE}/inference/chat/completions    OpenAI Chat Completions shape (text, image, video)
 POST {API_BASE}/inference/responses           OpenAI Responses shape (text, image, video)
 Authorization: Bearer <API_KEY>
@@ -122,6 +121,54 @@ reply = client.chat.completions.create(
 )
 ```
 
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. It has no method for the Inference API yet, so send the calls above through its `requests_post`; uploads do have one:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills", request_timeout_sec=180)
+
+clip = client.files.local.upload("clip.mp4")["file_uid"]      # fil_...; or "base64:<data>" for a small file
+out = client.requests_post(f"{API_BASE}/inference/query", data_payload=json.dumps({
+    "model": "newton-c-2.6",
+    "query": "What happens in this video? Two sentences.",
+    "file_ids": [clip],
+    "max_new_tokens": 200,
+}), additional_headers={"Content-Type": "application/json"})["response"]
+assert out["success"]
+print(out["response"][0])
+```
+
+Errors raise `ApiError` with `status_code` and `code` (`bad_request`, `query_timeout`, …), or `ApiConnectionError` when no answer came. An OpenAI SDK works too (above).
+
+**Any other language:** there is no official client; use an OpenAI SDK, or send the HTTP calls in this file with the three headers. From a server route in JavaScript:
+
+```js
+const res = await fetch(`${API_BASE}/inference/chat/completions`, {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${ATAI_API_KEY}`,
+    'X-Atai-Client': 'agent_skills',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: 'newton-c-2.6',
+    messages: [{ role: 'user', content: [
+      { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+      { type: 'text', text: 'What is in this image? One sentence.' },
+    ] }],
+    max_tokens: 200,
+  }),
+});
+if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+const answer = (await res.json()).choices[0].message.content;
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back.
+
 ## Wire Shapes
 
 ### Text + JSON
@@ -147,13 +194,21 @@ Chat Completions and Responses take the same text as a `text` / `input_text` par
 |---|---|
 | `/chat/completions` | `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}` |
 | `/responses` | `{"type": "input_image", "image_url": "data:image/jpeg;base64,..."}` |
-| `/query` | **Refused**, in every form |
+| `/query` | `file_ids: ["base64:<image data>"]` |
 
-**`/query` refuses still images** on production, each with a bare 400: a `data.base64_img` event, `base64:<image>` in `file_ids`, an uploaded file by `fil_` uid or by filename, and `multi_image: true`. Send images to Chat Completions or Responses.
+On any of the three, an uploaded image's `fil_` uid can take the place of the inline data (see [Uploads](#uploads)). `/query` still refuses `data.base64_img` events.
 
-**Every image reaches the model as a 224 × 224 square**, whatever size you send, on every endpoint; `detail: "high"` makes no difference. Measured (2026-11-07): on a 1024 px image, both models read a 110 px code but not 14 px or 10 px ones — exactly what they did with the same image pre-shrunk to 224 px — and read the small codes once those lines were cropped and enlarged. **For fine detail (labels, gauges, small parts, text), crop to the region of interest before sending**, or send several crops as separate images. For full-resolution reading, use the Direct Query skill.
+**By default every image reaches the model at 448 × 448**, whatever you send; the platform does the resizing. Measured on production, 2026-12-29, with 20 random 5-character codes per size on a 1024 × 1024 image:
 
-**Several independent images** (before/after, multi-view): put several `image_url` parts in one chat message.
+| Image sent at | 24 px text read (C 2.6 / Fusion) | 16 px text read (C 2.6 / Fusion) |
+|---|---:|---:|
+| 1024 px | 20 / 18 of 20 | 12 / 13 of 20 |
+| 448 px copy | 20 / 20 | 14 / 13 |
+| 224 px copy | 6 / 5 | 0 / 0 |
+
+`usage.prompt_tokens` was the same for all of them. So sending more than about 448 px gains nothing: **for small print, labels or gauges, crop to the region of interest before sending**, send several crops as separate images, or [turn the resizing off in a session](#sessions-more-frames-bigger-images).
+
+**Several independent images** (before/after, multi-view): put several `image_url` parts in one chat message, or several entries in `file_ids` on `/query` (no `multi_image`: it is refused).
 
 See [`image_query.py`](references/image_query.py): inline on `/chat/completions`, JSON extraction on `/responses`, and a before/after pair.
 
@@ -161,7 +216,7 @@ See [`image_query.py`](references/image_query.py): inline on `/chat/completions`
 
 | API | How the clip goes in |
 |---|---|
-| `/query` | `file_ids: ["base64:<mp4 bytes>"]` |
+| `/query` | `file_ids: ["base64:<mp4 data>"]` |
 | `/chat/completions` | `{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,..."}}` |
 | `/responses` | `{"type": "input_video", "video_url": "data:video/mp4;base64,..."}` |
 
@@ -175,57 +230,66 @@ See [`image_query.py`](references/image_query.py): inline on `/chat/completions`
 }
 ```
 
-- **The frame budget is fixed at 16 frames × 224 px.** The video reader takes `min(frames in clip, 16)` evenly spaced frames across the whole clip and resizes each to a **224 × 224 square** (a 16:9 clip is squashed, not cropped). On a 31 s clip that is one frame every ~2 s. `max_frames` in the request is refused, and a session can't change it either. **To see a brief action in detail, split or trim the clip** so the 16 frames land on it — one piece per procedure step, or fixed ~8–10 s windows whose verdicts you combine.
+- **16 frames by default**, evenly spaced across the whole clip. On a 31 s clip that is one frame every ~2 s. `max_frames` in the request is refused; [a session](#sessions-more-frames-bigger-images) reads up to 128. **To see a brief action in detail, split or trim the clip** so the frames land on it — one piece per procedure step, or fixed ~8–10 s windows whose verdicts you combine.
+- **Frames are resized to 448 × 448 too** by default, as images are: a clip pre-shrunk to 448 px read as well as the 1024 px original or better, and one at 224 px lost the small text (2026-12-29).
 - **No frame lists.** `data.base64_img` frame events, `multi_image` and `query_metadata` are refused. If you have frames, mux them into an `.mp4` first: `ffmpeg -framerate 2 -i f%03d.jpg -c:v libx264 -pix_fmt yuv420p clip.mp4`.
 - **A clip with no audio track is fine** (the sample has none).
 
 See [`video_query.py`](references/video_query.py): the 470 KB assembly clip inline on all three APIs, with a PASS/FAIL prompt on `/query`.
 
-### Inline only
+### Uploads
 
-**Uploaded files can't be used.** `/query` refuses a file uploaded through `/api/files`, by `fil_` uid and by filename alike, for images and video. Every image and clip goes inline, and inline data counts toward the request body, which is capped at **2 MiB**: a 1.4 MiB body worked, a 2.1 MiB body hung with no answer, and 3.2 MiB got `413` (production, 2026-11-15). Keep each clip under about 1.4 MB. Because the model sees only 16 frames at 224 px, shrinking loses nothing:
+Inline data counts toward the request body, which is capped at **2 MiB** (`413` above it), so keep an inline image or clip under about 1.4 MB. Upload anything bigger, or anything you'll ask about more than once, and send the `file_uid` from the answer (`fil_...`):
+
+| API | An uploaded file |
+|---|---|
+| `/query` | `file_ids: ["fil_..."]` |
+| `/chat/completions` | `"image_url": {"url": "fil_..."}`, `"video_url": {"url": "fil_..."}` |
+| `/responses` | `"file_id": "fil_..."` on an `input_image`; `"video_url": "fil_..."` on an `input_video` |
+
+Verified on production, 2026-12-29, with a 7.8 MB clip. The filename doesn't work here, only the uid. Uploads must be images, video or audio: a `.txt` is refused. Shrinking the clip also works, and keeping 448 px or more on the short side loses little:
 
 ```bash
-ffmpeg -i input.mp4 -vf "scale=448:-2,fps=4" -c:v libx264 -crf 28 -an small.mp4
+ffmpeg -i input.mp4 -vf "scale=-2:448,fps=4" -c:v libx264 -crf 28 -an small.mp4
 ```
-
-The helpers refuse oversized inline payloads before sending. For larger files, use the Direct Query skill.
 
 ## Long Answers and the Time Limit
 
-A query is stopped after about **60 seconds** and returns `504 query_timeout`. Generation is slower than on the Direct Query API — Newton C 2.6 wrote about 40 tokens (100–140 characters) a second, against about 210 characters on the Direct Query API — so **answers over about 2,000 tokens time out**. Open-ended analyses of a long text input are the usual case: in an earthquake-monitoring app, one question timed out every time at `max_new_tokens: 3072`.
+A query is stopped after about **60 seconds** and returns `504 query_timeout`, in a session too. Newton C 2.6 writes about 65 tokens a second and Fusion about 80, including its reasoning, so **about 3,600 tokens just fit** (production, 2026-12-29). A long input leaves room for less.
 
-- Ask for a bounded answer in the prompt ("Keep the answer under 300 words") and set `max_new_tokens` to about 1,536.
-- When listing numbers, C 2.6 can repeat itself ("M1.8, M1.9, M1.8, …") until it runs out of tokens or time. `repetition_penalty: 1.1` stops it — **on `/query` only**: Chat Completions and Responses accept the field and ignore it (production, 2026-11-15).
-- Fusion on text is the slowest case: its reasoning took 16–40 s per answer on the bundled examples, close to the limit.
+- Ask for a bounded answer in the prompt ("Keep the answer under 300 words") and set `max_new_tokens` to 3,000 or less.
+- When listing numbers, C 2.6 can repeat itself ("M1.8, M1.9, M1.8, …") until it runs out of tokens or time. `repetition_penalty: 1.1` stops it, on `/query` and `/chat/completions`. `/responses` refuses the field with a 400.
+- Fusion on text is the slowest case: when it reasoned, the bundled examples took 30–50 s, close to the limit.
 - If an answer genuinely needs to be long, split the request, or use the Direct Query skill.
 
 ## Fusion Reasoning
 
-Fusion is a reasoning model. Every reply opens with `<think>…</think>` — empty when it didn't reason. Strip it before showing the answer ([`split_thinking()`](references/_common.py)).
+Fusion is a reasoning model: it decides per request whether to reason first. Where the reasoning goes depends on the endpoint (production, 2026-12-29):
 
-| You want | Send | What happens |
+| Endpoint | Reasoning | Out of tokens while reasoning |
 |---|---|---|
-| No reasoning, with an image or video | append ` /no_think` to the user text | Empty `<think>` block, fast answer |
-| No reasoning, text only | — | **Not possible:** `/no_think` is ignored without media, Fusion reasons anyway |
-| Reasoning | no switch | Fusion decides; on non-trivial prompts it reasons |
+| `/query` | A `<think>…</think>` block that opens the text, empty when it didn't reason | An unclosed `<think>` |
+| `/chat/completions` | `message.reasoning`, apart from `message.content` | `content` is `null`, `finish_reason` is `length` |
+| `/responses` | A `reasoning` item in `output`, before the `message` item | No `message` item, `status` is `incomplete` |
 
-- `/think` does **not** force reasoning — the block stays empty. Send no switch instead.
-- **When Fusion reasons it can outrun the token budget**, and then there is no answer — only an unclosed `<think>`. A 14-row flow log took ~9,000 characters of reasoning; a dense night-time video looped while counting cars one by one. `repetition_penalty: 1.1` fixed both, and 4,096 tokens was enough for the bundled examples. The helpers apply both whenever Fusion reasons (reasoning mode, or any text-only request).
-- **Images can't get the penalty:** they go through Chat Completions or Responses, which ignore it. For images, prefer `/no_think` (or C 2.6) unless you've checked that reasoning finishes on your inputs.
+The helpers return only the answer, and raise when there isn't one ([`extract_text()`, `split_thinking()`](references/_common.py)).
+
+- **With an image or video, end the user text with ` /no_think`** for a fast answer. It usually works, not always: Fusion still reasoned in 3 of 12 tests that paired an image with a word problem.
+- **On text only, reasoning can't be turned off.** With ` /no_think` it reasoned on 10 of 18 word problems, and without it on 10 of 18. `reasoning_effort: "none"` and `chat_template_kwargs: {"enable_thinking": false}` on Chat Completions are accepted and don't stop it either.
+- `/think` does **not** force reasoning. To allow it, send no switch.
+- **Reasoning can outrun the token budget**, and then there is no answer. Give it 4,096 tokens, and `repetition_penalty: 1.1` against loops where it's accepted. The helpers do both whenever Fusion may reason (reasoning mode, or any text-only request).
 - **Reasoning counts against the ~60 s limit.** Long reasoning on long text can hit `504`.
-- Treat an unclosed `<think>` as a failure, not as an answer. `split_thinking()` raises on it.
 
 ## Generation Parameters
 
 | Param | Notes |
 |-------|-------|
-| `max_new_tokens` (`max_tokens` / `max_output_tokens` on the OpenAI APIs) | Hard ceiling on generated tokens; keep answers under ~2,000 tokens (see the time limit) |
+| `max_new_tokens` (`max_tokens` / `max_output_tokens` on the OpenAI APIs) | Hard ceiling on generated tokens; keep it at 3,000 or less for C 2.6 (see the time limit) |
 | `temperature` | 0.0 = greedy |
 | `do_sample` | `false` = greedy decoding |
 | `top_p`, `top_k` | Nucleus / top-k sampling |
-| `repetition_penalty` | Try 1.1 if the model loops — applied on `/query` only |
-| `presence_penalty`, `frequency_penalty` | **Refused** (400) |
+| `repetition_penalty` | Try 1.1 if the model loops. Applied on `/query` and `/chat/completions`; `/responses` refuses it (400) |
+| `presence_penalty` | **Refused** on `/query` (400) |
 
 With the defaults, repeated calls on the same input returned identical answers in our runs. Don't rely on it for borderline verdicts: aggregate over a few calls if a verdict matters.
 
@@ -254,17 +318,17 @@ A common pairing with [`atai-newton-omega-inference-api`](../atai-newton-omega-i
 
 ## Latency
 
-Measured on production, 2026-11-15, warm, with the bundled scripts (one run each):
+Measured on production, 2026-12-29, warm, with the bundled scripts (one run each). Fusion's times swing with whether it chose to reason:
 
-| Input | `newton-c-2.6` | `newton-fusion-1.0` | Fusion + reasoning |
+| Input | `newton-c-2.6` | `newton-fusion-1.0` | Fusion `--reasoning` |
 |---|---:|---:|---:|
-| Short text question | 2.2 s | 16 s | 22 s |
-| Text → JSON | 3.7 s | 19 s | 2.9 s |
-| 14-row flow log (query / chat / responses) | 2.2 / 2.1 / 2.1 s | 29 / 40 / 40 s | 38 / 33 / 33 s |
-| Image inline (chat / responses) | 1.4 / 1.4 s | 1.5 / 1.5 s | 1.4 / 1.6 s |
-| Before/after image pair (chat) | 3.2 s | 1.6 s | 1.4 s |
-| 470 KB clip inline, PASS/FAIL on `/query` | 3.8 s | 3.0 s | 4.0 s |
-| 470 KB clip inline, describe (chat / responses) | 1.8 / 1.7 s | 1.6 / 1.3 s | 11.9 / 5.5 s |
+| Short text question | 1.4 s | 1.3 s | 41 s |
+| Text → JSON | 2.1 s | 2.3 s | 2.4 s |
+| 14-row flow log (query / chat / responses) | 1.5 / 1.4 / 1.4 s | 1.8 / 44 / 50 s | 41 / 30 / 36 s |
+| Image inline (chat / responses) | 1.2 / 1.0 s | 1.1 / 1.3 s | 1.2 / 0.9 s |
+| Before/after image pair (chat) | 1.7 s | 1.9 s | 1.8 s |
+| 470 KB clip inline, PASS/FAIL on `/query` | 2.7 s | 2.6 s | 2.2 s |
+| 470 KB clip inline, describe (chat / responses) | 1.2 / 1.4 s | 3.9 / 1.3 s | 1.1 / 1.1 s |
 
 - **Cold start:** the first call after a model has been idle can take ~40 s. Set client timeouts well above that.
 - **Server budget:** a request still running at ~60 s comes back as `504`.
@@ -282,9 +346,47 @@ Measured on production, 2026-11-15, warm, with the bundled scripts (one run each
 
 On `/query`, `response.success: false` is a failure even with HTTP 200. [`extract_text()`](references/_common.py) handles all three shapes.
 
-## Sessions
+## Sessions: More Frames, Bigger Images
 
-`POST /api/inference/sessions` opens a session on these models, but it gives them nothing: a session doesn't remember earlier questions (each request carries its own conversation), and it can't change `max_frames` or the image size. Use the stateless calls above.
+By default a call gets 16 frames and 448 × 448. To change that, open a session with `values` and send the same requests to it:
+
+| Value | Default | Set it to |
+|---|---|---|
+| `num_frames` | 16 | 1–128 evenly spaced frames per video |
+| `image_size`, `video_size` | 448 | 224–448, or `null` to turn the platform's resizing off |
+
+```python
+import json
+
+def post(path, body):
+    return client.requests_post(f"{API_BASE}/inference/{path}", data_payload=json.dumps(body),
+                                additional_headers={"Content-Type": "application/json"})
+
+session = post("sessions", {"model": "newton-c-2.6", "values": {"num_frames": 64, "video_size": None}})["id"]
+try:
+    out = post(f"sessions/{session}/query", {
+        "model": "newton-c-2.6",            # required here too
+        "query": "What happens in this video? Two sentences.",
+        "file_ids": [clip],
+        "max_new_tokens": 200,
+    })["response"]
+    print(out["response"][0])
+finally:
+    post(f"sessions/{session}/cancel", {})
+```
+
+`/chat/completions` and `/responses` work under `sessions/{id}/` too. In another language, send the same `POST`s; to delete the session afterwards, `DELETE {API_BASE}/inference/sessions/{id}` once it's cancelled.
+
+What it bought on production, 2026-12-29:
+
+| | C 2.6 | Fusion |
+|---|---:|---:|
+| 20 codes in 16 px text on a 1024 px image: default → `image_size: null` | 15 → 20 | 18 → 20 |
+| 64-frame clip, a number on each: default → `num_frames` 64 → 128 | 11 → 20 → 21 | 12 → 37 → 45 |
+
+- The key is `num_frames`: `max_frames`, or a value out of range, is a `422`.
+- **A session doesn't remember earlier questions.** Send the image or clip with every query.
+- The ~60 s limit still applies, and more frames mean more input tokens.
 
 ## Coming from the Direct Query API?
 
@@ -292,30 +394,30 @@ On `/query`, `response.success: false` is a failure even with HTTP 200. [`extrac
 |---|---|
 | `"model": "Newton::c2_6_8b_fp8_260424d7a55d5e"` | `"model": "newton-c-2.6"` (or `"newton-fusion-1.0"`); the old identifier returns 404 |
 | System turn in `instruction_prompt` | System turn in `system_prompt` |
-| Uploaded files in `file_ids` (by filename) | **Refused** (by filename or `fil_` uid); send media inline |
-| Inline image as a `data.base64_img` event | Data URI on `/chat/completions` or `/responses`; refused on `/query` |
-| `multi_image: true` for independent images | Several `image_url` parts in one chat message |
+| Uploaded files in `file_ids` (by filename) | By `fil_` uid (`file_uid` in the upload's answer); a filename is refused |
+| Inline image as a `data.base64_img` event | `base64:<data>` in `file_ids`, or a data URI on `/chat/completions` or `/responses`; the event is refused |
+| `multi_image: true` for independent images | Several entries in `file_ids`, or several `image_url` parts; the flag is refused |
 | Frame list + `query_metadata` | Mux the frames into an `.mp4` |
-| `max_frames` up to 64 | Fixed 16 frames × 224 px; `max_frames` refused |
-| Full-resolution images | 224 × 224 |
-| Long answers | ~60 s per query |
+| `max_frames` up to 64 | 16 frames, or `num_frames` up to 128 in a [session](#sessions-more-frames-bigger-images); `max_frames` refused |
+| Full-resolution images | 448 × 448, or `image_size: null` in a session |
+| Long answers | ~60 s per query, about 3,600 tokens |
 | `.txt` attachments, `data.text` events | Refused; inline the text |
 | `presence_penalty` | Refused |
 
-Every refusal is a bare `400` with no reason, so check this table first when old code starts failing. If a row matters to your app, keep that call on the Direct Query API ([`atai-newton-fusion-model`](../atai-newton-fusion-model/SKILL.md)) for now.
+A refusal is a `400` that usually names the field, so read the message, then this table, when old code starts failing. If a row matters to your app, keep that call on the Direct Query API ([`atai-newton-fusion-model`](../atai-newton-fusion-model/SKILL.md)) for now.
 
 ## Common Pitfalls
 
-- **Refusals don't say why.** Every refused field returns `400 {"code": "bad_request", "message": "model '<model>' refused this request"}`. Compare your body against [Coming from the Direct Query API?](#coming-from-the-direct-query-api).
-- **Images on `/query`.** Refused in every form. Use `/chat/completions` or `/responses`.
-- **Uploaded files.** Refused. Send media inline.
-- **Inline payload too big.** Over 2 MiB of request body → `413` or a hang. Shrink the clip, or use the Direct Query skill.
-- **Answer times out.** Over ~2,000 tokens, or long Fusion reasoning, hits the ~60 s limit (`504`). Bound the answer.
-- **Fusion answer is empty or cut off.** It ran out of tokens while reasoning. Raise the budget (≥ 4,096) and set `repetition_penalty: 1.1` (on `/query`), or add ` /no_think` when the request has media.
-- **Fusion is slow on plain text.** It always reasons without media. Use C 2.6 for text-only work unless Fusion's answers are measurably better.
-- **Showing `<think>` to users.** Strip it from every Fusion reply.
-- **Expecting fine detail from a large image.** Images and video frames are squashed to 224 × 224 before the model sees them. Crop to what matters. When it couldn't read small text, C 2.6 answered "?", but **Fusion invented plausible digits** — validate anything Fusion reads from small print.
-- **Expecting more than 16 frames.** Long clips are sampled down to 16 frames. Split long videos into shorter clips when the action is brief or the check is fine-grained.
+- **Refused fields.** `400 bad_request`, with the reason at the end of the message (`'max_frames' is not supported`). Compare your body against [Coming from the Direct Query API?](#coming-from-the-direct-query-api).
+- **Uploaded files by name.** `400 … local media paths are not enabled on this server`. Send the `fil_` uid.
+- **Media that never arrived.** Asked about media that isn't attached, C 2.6 describes something invented, and Fusion sometimes does. Check that the media part is in the body before trusting an answer.
+- **Inline payload too big.** Over 2 MiB of request body → `413`. Upload the file, or shrink it.
+- **Answer times out.** Over ~3,600 tokens, or long Fusion reasoning, hits the ~60 s limit (`504`). Bound the answer.
+- **Fusion answer is empty or cut off.** It ran out of tokens while reasoning. Raise the budget (≥ 4,096) and set `repetition_penalty: 1.1` (not on `/responses`), or add ` /no_think` when the request has media.
+- **Fusion is slow on plain text when it reasons,** and you can't turn that off. Use C 2.6 for text-only work unless Fusion's answers are measurably better.
+- **Showing Fusion's reasoning to users.** Strip `<think>` on `/query`, and skip the `reasoning` item on `/responses`.
+- **Expecting fine detail from a large image.** Images and video frames are resized to 448 × 448 by default. Crop to what matters, or use a session. On text they couldn't read, both models gave a wrong answer rather than saying so — validate anything read from small print.
+- **Expecting more than 16 frames.** Long clips are sampled down to 16 frames unless a session raises it. Split long videos into shorter clips when the action is brief or the check is fine-grained.
 - **JSON wrapped in markdown fences.** Parse defensively or restate the no-fences rule in both `system_prompt` and the query.
 - **Shell variables beat `.env`.** `ATAI_API_*` exported in your shell override `.env` (`load_dotenv(override=False)`), in the scripts and in any app that reads the environment before `.env`. Unset them, or make the app read `.env` first, if requests hit the wrong environment or fail with a stale key.
 
@@ -354,7 +456,8 @@ skills/atai-newton-fusion-inference-api/
 │   ├── requirements.txt
 │   └── .env.example
 └── tests/
-    └── test_references.py    ← network-free unit tests (python -m unittest)
+    ├── test_references.py    ← network-free unit tests (python -m unittest)
+    └── test_http_contract.py ← live check of the HTTP calls above (skipped unless ATAI_LIVE=1)
 ```
 
 The sample images and clips are shared with the Direct Query skill rather than copied: the scripts read them from [`../atai-newton-fusion-model/references/sample_assets/`](../atai-newton-fusion-model/references/sample_assets/README.md) (the small inline copies are `wind-turbines-small.jpg` and `1_pass_2_pass_3_pass_B_small.mp4`; the README there has their provenance).

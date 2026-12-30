@@ -108,10 +108,10 @@ def test_batch_and_serving_as_documented():
             assert r.status_code in (200, 201), f"upload: {r.status_code} {r.text[:300]}"
             assert r.json()["file_id"] == name
         source = [{"type": "file", "id": name, "format": "csv"} for name, _ in segs]
-        # a batch session refuses values (422 values_not_supported)
+        # a session refuses a value the blueprint does not declare: 422
         r = api.s.post(f"{api.base}/agents/sessions", timeout=120, json={
-            "deployment_id": batch, "connectors": {"source": source}, "values": {"window_size": 512}})
-        assert r.status_code == 422 and "values_not_supported" in r.text, f"values: {r.status_code} {r.text[:300]}"
+            "deployment_id": batch, "connectors": {"source": source}, "values": {"no_such_value": 1}})
+        assert r.status_code == 422 and "invalid_session_values" in r.text, f"undeclared: {r.status_code} {r.text[:300]}"
         # batch session: POST /agents/sessions {deployment_id, connectors: {source: [{type: file, id, format: csv}]}}
         session = api.call("POST", "/agents/sessions", {"deployment_id": batch, "connectors": {"source": source}})["id"]
         made.append(("session", session))
@@ -140,7 +140,7 @@ def test_batch_and_serving_as_documented():
         assert pages == len(segs), f"{pages} pages at limit=1 for {len(segs)} files"
         # batch schema: one row per window, channels by column name, 768 floats each
         assert len(rows) == len(segs) * per
-        assert set(rows[0]) == {"start_timestamp", "finish_timestamp", *CHANNELS}
+        assert {"start_timestamp", "finish_timestamp", *CHANNELS} <= set(rows[0])
         assert all(len(r[c]) == 768 for r in rows for c in CHANNELS)
         by_start = {round(r["start_timestamp"], 4): r for r in rows}
         expected = [round(df.timestamp.iloc[0] + k * WINDOW * STEP, 4) for _, df in segs for k in range(per)]

@@ -47,6 +47,13 @@ window of sensor rows → [Omega 1.5 encoder, frozen] → embedding → [head] �
 
 **Where a fine-tuned head runs:** only in a `machine-state-classification` batch job (verified on production, 2026-11-23). The Direct Query and Inference APIs serve the base Omega, and no agent node loads a fine-tuned head: the agents' classifier nodes are kNN, centroid or LOF, fitted while building the agent.
 
+All paths are under `{root}/api` (`https://platform.u1.archetypeai.app/api` on production). Every call, and any code you write from this skill, sends two headers:
+
+```
+Authorization: Bearer $ATAI_API_KEY
+X-Atai-Client: agent_skills
+```
+
 ## The Run
 
 ```bash
@@ -56,12 +63,72 @@ ATAI_API_KEY=sk_...
 ATAI_API_ENDPOINT=https://platform.u1.archetypeai.app/api
 EOF
 
+pip install -r requirements.txt              # the official client, python-dotenv
 python3 run_omega_ft.py train --data data    # upload train/ + val/, fine-tune the head
 python3 run_omega_ft.py infer --data data    # upload test/, batch job with the head
 python3 run_omega_ft.py score --data data    # accuracy, confusion, per-class P/R/F1
 ```
 
-Stdlib only. Every id goes to `omega-ft-state.json` as soon as it exists; `train --job <ftj_…>` and `infer --job <job_…>` re-attach after a disconnect.
+Every id goes to `omega-ft-state.json` as soon as it exists; `train --job <ftj_…>` and `infer --job <job_…>` re-attach after a disconnect.
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. It uploads files, but has no method for fine-tuning or batch jobs yet, so send those calls through its `requests_post` and `requests_get`, which add the headers and the retries:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")   # API_BASE ends in /api
+
+def upload(path, label):                                                             # one class per file
+    return {"type": "n_shot", "file_id": client.files.local.upload(path)["file_id"], "label": label, "format": "csv"}
+
+body = {"model": "omega", "name": "my-head", "seed": 0,
+        "method": {"type": "head", "head": {
+            "hyperparameters": {"batch_size": 32, "n_epochs": 30},
+            "reader": {"window_size": 128, "step_size": 4, "data_columns": columns}}},
+        "training_files": [upload("normal_train_3f2a91c0.csv", "normal"), upload("fault_train_9ac410ee.csv", "fault")],
+        "validation_files": [upload("normal_val_77b01d4e.csv", "normal"), upload("fault_val_0d52be71.csv", "fault")]}
+job = client.requests_post(f"{API_BASE}/fine-tuning/jobs", data_payload=json.dumps(body),
+                           additional_headers={"Content-Type": "application/json"})
+job = client.requests_get(f"{API_BASE}/fine-tuning/jobs/{job['id']}")              # poll until COMPLETED
+```
+
+- **Don't pass `idempotent=True` on a create:** a repeated create is a second training job. When the error says `may_have_succeeded`, list the jobs before sending it again.
+- Errors raise `ApiError` with `status_code` and `code`, or `ApiConnectionError` when no answer came. A polling loop should carry on after a 5xx or a dropped connection.
+
+**Any other language:** there is no official client. Send the HTTP calls in this file with these headers. In JavaScript:
+
+```js
+const headers = { Authorization: `Bearer ${ATAI_API_KEY}`, 'X-Atai-Client': 'agent_skills' };
+const call = async (path, init) => {
+  const res = await fetch(`${API_BASE}${path}`, init);
+  if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`);
+  return res.json();
+};
+
+const upload = async (name, csv, label) => {                  // one class per file
+  const form = new FormData();
+  form.append('file', new Blob([csv], { type: 'text/csv' }), name);
+  const { file_id } = await call('/files', { method: 'POST', headers, body: form });
+  return { type: 'n_shot', file_id, label, format: 'csv' };
+};
+const body = { model: 'omega', name: 'my-head', seed: 0,
+  method: { type: 'head', head: {
+    hyperparameters: { batch_size: 32, n_epochs: 30 },
+    reader: { window_size: 128, step_size: 4, data_columns: columns } } },
+  training_files: [await upload('normal_train_3f2a91c0.csv', normalTrain, 'normal'),
+                   await upload('fault_train_9ac410ee.csv', faultTrain, 'fault')],
+  validation_files: [await upload('normal_val_77b01d4e.csv', normalVal, 'normal'),
+                     await upload('fault_val_0d52be71.csv', faultVal, 'fault')] };
+const job = await call('/fine-tuning/jobs', {
+  method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+const { status } = await call(`/fine-tuning/jobs/${job.id}`, { headers });
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back, without starting a training job.
 
 ## Data
 
@@ -75,8 +142,8 @@ data/test/<class>/*.csv     held-out files (batch inference, scored once)
 - **One class per file.** The class travels with the file, not as a column: `{"type": "n_shot", "file_id": …, "label": "<class>", "format": "csv"}` in the fine-tune, and `metadata: {"class": …}` on `n_shots` in the batch job.
 - Scale every channel (z-score) with **one** set of statistics for all splits before upload. The worked example uses statistics over the whole dataset.
 - Keep the splits disjoint in time: a window must not straddle two splits.
-- **File ids are file names**, in an org-wide namespace, and uploading an existing name is skipped (409). Rebuilt files under an old name keep the old contents, so the helper puts a content hash in every name ([`upload_name()`](references/omega_ft.py)).
-- Upload with the multipart flow (`/files/uploads/initiate` → `PUT` parts → `complete`), `file_type: "text/csv"`.
+- **File ids are file names**, in an org-wide namespace, and uploading an existing name **replaces** that file, even one a job points at. **A job that is still queued then fails with `could not read input`** (production, 2026-12-29). So the helper puts a content hash in every name and skips the upload when `GET /files/metadata/{file_id}` already finds it ([`upload()`](references/omega_ft.py)).
+- Upload with `POST /files` (a multipart form, `text/csv`, up to 512 MiB). Larger files need the presigned flow (`/files/uploads/initiate` → `PUT` parts → `complete`), which answers 409 for a name that exists; the client switches to it by itself.
 
 ## Fine-Tune Job
 
@@ -100,7 +167,8 @@ POST /fine-tuning/jobs
 
 - **`reader`** cuts each file into windows: `window_size` rows (16–1024), every `step_size` rows. The window you train at is the window you must infer at.
 - **Only `batch_size`, `n_epochs` and the reader are configurable.** No head architecture, no learning rate.
-- **Statuses:** `PENDING` → `ADMITTED` → `RUNNING` → `COMPLETED`; accept `SUCCEEDED` too.
+- **Statuses:** `PENDING` → `ADMITTED` → `RUNNING` → `COMPLETED`; accept `SUCCEEDED` too. `COMPLETED` only says the job ran: check that `outcome` is `SUCCESS`.
+- **Read `/logs`, not `/events`, when a job fails.** `GET /fine-tuning/jobs/{id}/events` has only the job's lifecycle (`pod.terminated … exit=1`), and the job's `errors` can be empty; the worker's reason (`training.failed: …`) is in `GET /fine-tuning/jobs/{id}/logs`.
 - **Checkpoints:** the worker saves one each time validation macro-F1 improves, so **the highest step is the best**. `GET /fine-tuning/jobs/{id}/checkpoints` → `[{id: "ckp_…", step, metrics: {macro_f1}}]`.
 - **A single checkpoint at the one-class score means the head never learned.** With two balanced classes that is macro-F1 0.333 at step 1: the head predicts one class everywhere. `train` warns when it sees it ([How much data](#how-much-data)).
 - **Seeds matter, and so does file order.** The same data gave macro-F1 0.75–0.92 across six seeds (June 2026). A seed reproduces a run only with the same files in the same order: listing the classes in a different order gave a different trajectory (7 checkpoints to 0.996 validation, vs 4 to 0.984) and 90.7% vs 90.3% on test. Pin `seed`; if a run underperforms, try another.
@@ -136,6 +204,7 @@ POST /batch/jobs
 - **`worker.n_shots` is required anyway.** The pipeline's input schema marks it `required: true`; with a checkpoint attached the worker ignores it. Any labelled files will do (the skill sends the validation split).
 - **`window_size` must equal the fine-tune's window.** The head only understands embeddings from the window it was trained on; a mismatch runs and quietly scores badly. `step_size` here can differ (1 scores every window).
 - **Confirm the head was used from the events:** `preparing_classifier: Loading fine-tuned configuration`, then `inferencing`. A KNN run shows `train.started` on the n-shot files and `Training classifier` instead.
+- **Check the files before you start a job:** `POST /batch/jobs/inputs/validation` with only `pipeline_key`, `inputs` and `parameters` from the body above (any other field is a 400) says per file whether it is `valid`, and creates nothing. It catches a missing column.
 - `classifier_config` (KNN settings) is unused with a checkpoint; leave it out.
 - **Output:** one CSV per input file, `timestamp,Prediction`, one row per window (the timestamp of the window's last row). Each output entry names its input in `input_file_id`; match classes by that, not by the output file name.
 - **Timing:** ~35 s per 5,000-row file at step 1; 12 files (54,476 windows) took 412 s.
@@ -162,7 +231,8 @@ SWaT, normal vs attack, 51 sensors at 1 Hz (40 channels kept), window 128, held-
 - **Good validation, poor test.** The window at inference differs from training. Use the fine-tune's `window_size`.
 - **Batch job refused.** Check that `worker.n_shots` is there: the schema requires it even with a checkpoint.
 - **"Fine-tuned" run identical to KNN.** The checkpoint wasn't attached: look for `Loading fine-tuned configuration` in the events.
-- **Old data after re-uploading.** The name already existed (409, skipped). Hash the content into the name.
+- **Wrong data after re-uploading.** The name already existed. Hash the content into the name.
+- **A failed job with no reason.** Read `/fine-tuning/jobs/{id}/logs`.
 - **`knn` fine-tune fails to start.** Not deployed on production today; see [The `knn` method](#the-knn-method).
 - **Missing outputs.** Only the first page was read; follow `next_cursor`.
 - **Wrong environment.** `ATAI_API_*` exported in the shell override `.env`.
@@ -173,9 +243,11 @@ SWaT, normal vs attack, 51 sensors at 1 Hz (40 channels kept), window 128, held-
 skills/atai-newton-omega-fine-tuning/
 ├── SKILL.md                 ← this file
 ├── references/
-│   ├── omega_ft.py          ← stdlib client: config, CSV upload, pagination, job bodies, outputs, scoring
+│   ├── omega_ft.py          ← on the official client: config, upload, pagination, job bodies, outputs, scoring
 │   ├── run_omega_ft.py      ← train · infer · score · status · cancel
+│   ├── requirements.txt
 │   └── .env.example
 └── tests/
-    └── test_references.py   ← network-free unit tests
+    ├── test_references.py   ← network-free unit tests
+    └── test_http_contract.py ← the HTTP calls above, live (ATAI_LIVE=1), no training started
 ```

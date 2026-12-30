@@ -26,12 +26,10 @@ import json
 import os
 import sys
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import (TERMINAL, authorize, check_auth, deploy, deployment_ready, end, lifecycle_url, list_all,  # noqa: E402
-                       load_dotenv, open_session, ready_package, request, result_url, root, same_deployment,
-                       upload_all)
+from atai_api import (TERMINAL, ApiError, check_auth, deploy, deployment_ready, end, get, load_dotenv,  # noqa: E402
+                      open_session, read_result, ready_package, results, root, same_deployment, upload_all)
 from background import add_background_flag, maybe_detach  # noqa: E402
 from common import cache_path, load_manifest, log, stamp  # noqa: E402
 
@@ -81,11 +79,8 @@ def match_rows(rows, finish_col, ranges):
 
 
 def fetch(ref):
-    """A result file, by its `ref`: a root path (`/api/files/<fil_…>/content`) or a URL."""
-    req = urllib.request.Request(result_url(ref))
-    authorize(req)
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    """A result file's text, by its `ref`: a root path (`/api/files/<fil_…>/content`) or a URL."""
+    return read_result(ref).decode("utf-8", errors="replace")
 
 
 def start(args, manifest, state_path, test_state, state=None):
@@ -136,7 +131,7 @@ def drop_unfinished(state, state_path):
             continue
         try:
             end("sessions", r["session"])
-        except RuntimeError as e:
+        except ApiError as e:
             log(f"  could not end {r['session']}: {e}; cleanup.py retries it")
         log(f"  dropped {r['session']} ({r.get('status')}{', ' + r['error'] if r.get('error') else ''}): "
             f"a rerun opens a new session for its {len(r['files'])} file(s)")
@@ -158,7 +153,7 @@ def download(runs, ranges):
     would be a prefix, and a prefix is indistinguishable from a complete file once parsed."""
     per_file, header, unmatched = {}, None, 0
     for r in runs:
-        for item in list_all(lifecycle_url("sessions", r["session"]) + "/results"):
+        for item in results(r["session"]):
             status = artifact_status(item)
             if status is not None and status != "complete":
                 continue
@@ -193,7 +188,7 @@ def collect(args, state, state_path):
         for aid in sorted(pending):
             r = next(r for r in state["runs"] if r["session"] == aid)
             if aid not in finishing:
-                a = request("GET", lifecycle_url("sessions", aid))
+                a = get("sessions", aid)
                 if a["status"] not in TERMINAL:
                     continue
                 if a["status"] != "completed":

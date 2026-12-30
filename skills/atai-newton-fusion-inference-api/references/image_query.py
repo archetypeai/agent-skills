@@ -9,15 +9,13 @@ Images go inline, as data URIs, on the OpenAI-compatible endpoints:
   3. Several independent images in one call (before/after): several
      `image_url` parts in one chat message.
 
-/inference/query refuses images in every form on production (a
-`data.base64_img` event, `base64:<image>` in `file_ids`, an uploaded file by
-`fil_` uid or by filename, `multi_image: true`), each with a bare 400. To
-send an uploaded image, or one at full resolution, use the Direct Query API
-skill (atai-newton-fusion-model) instead.
+/inference/query takes images too, in `file_ids`, as `base64:<image>`. It
+refuses `data.base64_img` events and `multi_image`.
 
-Inline images count toward the request body, which is capped at 2 MiB. Every
-image is resized to 224 x 224 before the model sees it, so a large image
-gains nothing: crop to the region you care about instead.
+Inline images count toward the request body, which is capped at 2 MiB. Upload
+a bigger one and send its `fil_` uid. By default every image is
+resized to 448 x 448, so for small print crop to the region you care about, or
+use a session with `image_size: null` (see Sessions in SKILL.md).
 
 Usage:
     cp .env.example .env  # then fill in ATAI_API_KEY and ATAI_API_ENDPOINT

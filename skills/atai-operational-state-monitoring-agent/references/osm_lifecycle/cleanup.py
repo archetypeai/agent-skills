@@ -33,7 +33,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from atai_http import check_auth, end, lifecycle_url, list_all, load_dotenv, request, root, same_deployment  # noqa: E402
+from atai_api import ApiError, agents, check_auth, end, get, list_all, load_dotenv, root, same_deployment  # noqa: E402
 from common import log  # noqa: E402
 
 STATES = {"app": "app_serving_state.json", "library": "library_state.json", "serving": "serve_state.json",
@@ -74,13 +74,13 @@ def main(argv=None):
 
     def exists(pkg):
         try:
-            return bool(request("GET", lifecycle_url("packages", pkg)))
-        except RuntimeError as e:
-            if "(404)" in str(e):
+            return bool(get("packages", pkg))
+        except ApiError as e:
+            if e.status_code == 404:
                 return False
             raise
     packages = [(what, st["package"]) for what, st in found.items() if st.get("package") and exists(st["package"])]
-    ids = lambda kind, **q: [r["id"] for r in list_all(lifecycle_url(kind) + "?" + "&".join(f"{k}={v}" for k, v in q.items()))]  # noqa: E731
+    ids = lambda kind, **q: [r["id"] for r in list_all(getattr(agents(), kind).list, **q)]  # noqa: E731
     todo_all = targets(packages, lambda p: ids("deployments", package_id=p), lambda d: ids("sessions", deployment_id=d))
     done_path = os.path.join(a.out, "cleanup_state.json")
     gone = set(load(done_path).get("deleted", []))

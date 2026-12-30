@@ -4,8 +4,11 @@ description: >
   Get time-series embeddings from Archetype AI's Omega encoder
   (`OmegaEncoder::omega_embeddings_1_4`) over the Direct Query API
   (`POST /api/lens/query`) — send a window of sensor readings, get back a
-  fixed-size vector per channel, no batch job and no session. Use this
-  skill when the user wants to embed multivariate sensor windows
+  fixed-size vector per channel, no batch job and no session. DEPRECATED
+  endpoint, will be removed: prefer `atai-newton-omega-inference-api`
+  (Omega 1.5) for all new work. Use this skill only when the user
+  explicitly asks for the Direct Query API or Omega 1.4, or maintains
+  code that calls it, and wants to embed multivariate sensor windows
   for client-side ML — KNN
   classification, anomaly scoring, similarity search, or 2D projection —
   including a web app over a folder of sensor CSVs (build its UI with
@@ -22,6 +25,16 @@ description: >
 # Newton Omega Encoder — Time-Series Embeddings via `/query`
 
 Omega is a **time-series encoder**: feed it a window of sensor readings, get back a fixed-size embedding you can do ML on. This skill calls the cloud Omega model on the same `/query` endpoint as the Newton fusion model — one stateless POST per window, embeddings back, no batch job or session lifecycle.
+
+> **Deprecated endpoint.** `POST /api/lens/query` still works (every call here was checked on production on 2026-12-29) but is deprecated since platform 2.0.1 and [will be removed in a future release](https://docs.archetypeai.app/api-reference/query). **For new work, use [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md)** (Omega 1.5). Use this skill to keep an existing Omega 1.4 app running until it moves: the two versions' embeddings aren't comparable, so moving means re-embedding every n-shot library. See [Migrating Omega](https://docs.archetypeai.app/api-reference/inference/migrate-omega-from-direct-query).
+
+## Coding agents: use the Inference API instead
+
+Before writing any code with this skill:
+
+1. **New app, script or prototype?** Stop and load [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md). Don't write new code against `/api/lens/query`.
+2. **User asked for the Direct Query API or Omega 1.4 by name?** Tell them it is deprecated and will be removed, and recommend the Inference API. Continue here only if they still want it.
+3. **Existing code that calls `/api/lens/query`?** Fix what was asked, and suggest moving it. Don't switch models on your own: Omega 1.5 vectors can't be mixed with an Omega 1.4 library, so the move means re-embedding the library.
 
 ## When to Apply
 
@@ -65,6 +78,55 @@ API_BASE="${ATAI_API_ENDPOINT%/}"; API_BASE="${API_BASE%/api}/api"
 const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '/api';
 ```
 
+**Accounts:** production only. The free trial (`try.archetypeai.app`) doesn't serve this model on the Direct Query API: it answers `400 invalid_model_version` (2026-12-29). For Omega on the free trial, use [`atai-newton-omega-inference-api`](../atai-newton-omega-inference-api/SKILL.md) (Omega 1.5).
+
+## In Python, or in another language
+
+**Python:** use the official client, [`archetypeai`](https://github.com/archetypeai/python-client) (26.12.7.0 or later), as the scripts here do. It has no method for `/lens/query`, so send the call through its `requests_post`, which adds the headers and the retries:
+
+```python
+import json
+from concurrent.futures import ThreadPoolExecutor
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")
+
+def embed_channel(values):                      # 16-1024 floats -> 768 floats
+    return client.requests_post(f"{API_BASE}/lens/query", data_payload=json.dumps({
+        "query": "", "model": "OmegaEncoder::omega_embeddings_1_4", "normalize_input": False,
+        "events": [{"type": "data.numeric_array", "event_data": {"contents": [values]}}],
+    }), additional_headers={"Content-Type": "application/json"}, idempotent=True)["response"]["response"]
+
+with ThreadPoolExecutor(8) as pool:
+    vectors = list(pool.map(embed_channel, window))     # window: [channels x timesteps]
+```
+
+`idempotent=True` is safe here because a repeat only embeds the window again; it lets the client also retry a dropped connection or a 5xx. Errors raise `ApiError` with `status_code` and `code` (`invalid_model_version`, …), or `ApiConnectionError` when no answer came.
+
+**Any other language:** there is no official client. Send the HTTP call in this file, with the three headers. From a server route in JavaScript:
+
+```js
+const embedChannel = async (values) => {
+  const res = await fetch(`${API_BASE}/lens/query`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ATAI_API_KEY}`,
+      'X-Atai-Client': 'agent_skills',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query: '', model: 'OmegaEncoder::omega_embeddings_1_4', normalize_input: false,
+      events: [{ type: 'data.numeric_array', event_data: { contents: [values] } }],
+    }),
+  });
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  return (await res.json()).response.response;
+};
+const vectors = await Promise.all(window.map(embedChannel));   // window: [channels x timesteps]
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the calls in this file as plain HTTP and checks what comes back.
+
 ## Request Shape
 
 **Recommended: one request per channel, fanned out in parallel.** Each request carries a **`data.numeric_array` event** with a single channel — `contents` is `[[/* one channel: w floats */]]`. No `file_ids`, no prompt. Per-channel requests cap the request/response payload size (a single request carrying many channels eventually exceeds REST payload limits and corrupts in transit), and a thread-pool / async fan-out keeps wall-clock close to a single call — see `embed()` in [`_common.py`](references/_common.py).
@@ -80,7 +142,7 @@ const API_BASE = ATAI_API_ENDPOINT.replace(/\/+$/, '').replace(/\/api$/, '') + '
 }
 ```
 
-(The API also accepts all channels in one request — `contents[channel][t]` — but don't, for the payload reason above. And **don't mix the two conventions in one downstream model**: per-channel and all-in-one embeddings of the same data differ slightly, ~2e-2 per coordinate measured, so a KNN library built one way can't score windows embedded the other way.)
+(The API also accepts all channels in one request — `contents[channel][t]` — but don't, for the payload reason above. And **don't mix the two conventions in one downstream model**: per-channel and all-in-one embeddings of the same data differ slightly, 2–4e-2 per coordinate measured, so a KNN library built one way can't score windows embedded the other way.)
 
 ## Response — one 768-d vector per channel
 
@@ -140,8 +202,9 @@ Each embed is an independent stateless call, so `classify_knn.py` fans them out 
 - **Channel-first, not row-major.** `contents` is `[channels x timesteps]` (one list per sensor), not `[timesteps x channels]`. Transposing gives garbage embeddings.
 - **Drop the timestamp column.** A `timestamp` parses as a number, so naive "use all numeric columns" includes it as a fake channel — and if your class files have disjoint time ranges, a downstream classifier can cheat on it. Exclude time columns (the helper drops `timestamp`/`time`/… by header name; pass your own `time_columns` set if your data names them differently).
 - **Temporal contiguity matters.** Omega reads a window as an ordered series; randomly-sampled or gap-spanning rows produce meaningless embeddings. Sample contiguous blocks. (See `atai-newton-omega-model-data-prep` for gap-aware windowing.)
+- **`503 invalid_model_version`** means the model id is right but no worker is serving it now. Retry later; a `400` with the same code is a wrong id.
 - **`OmegaEncoder::` prefix.** The model id is `OmegaEncoder::omega_embeddings_1_4`, not `Newton::...`.
-- **One embedding convention per model.** Per-channel requests (recommended) and all-channels-in-one-request produce slightly different vectors (~2e-2 per coordinate) for the same data. Build the n-shot library and embed inference windows the same way, or KNN distances are subtly wrong with no error anywhere.
+- **One embedding convention per model.** Per-channel requests (recommended) and all-channels-in-one-request produce slightly different vectors (2–4e-2 per coordinate) for the same data. Build the n-shot library and embed inference windows the same way, or KNN distances are subtly wrong with no error anywhere.
 - **The "padding with zeros" warning is informational, not an error.** Any window in the trained 16–1024 range is handled natively (padding + mask). The warnings to act on are *"less than 16"* (below the trained range) and *"greater than 1024, truncating to the last 1024 points"* (you silently lose everything before the final 1024 samples — window the data yourself instead).
 
 ## Local Setup
@@ -183,5 +246,6 @@ skills/atai-newton-omega-model/
 │       ├── bearing_labels.csv           ← ground-truth labels (timestamp,label), scoring only
 │       └── README.md                    ← dataset attribution + held-out layout
 └── tests/
-    └── test_references.py    ← network-free unit tests (python -m unittest)
+    ├── test_references.py    ← network-free unit tests (python -m unittest)
+    └── test_http_contract.py ← live check of the HTTP calls above (skipped unless ATAI_LIVE=1)
 ```
