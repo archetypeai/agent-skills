@@ -3,8 +3,8 @@
     python -m unittest discover -s skills/atai-task-verification-agent/tests
 
 No credentials, no network, no GPU. Everything here checks request shapes built in
-memory, the whole lifecycle against an in-memory fake platform, or the committed
-sample outputs.
+memory, the whole lifecycle against an in-memory fake platform behind a fake client,
+or the committed sample outputs.
 """
 import contextlib
 import importlib.util
@@ -36,7 +36,7 @@ def load(path):
 
 
 class TestEndpointResolution(unittest.TestCase):
-    """The endpoint reduces to a bare deployment root; the runner appends /api."""
+    """The endpoint reduces to a bare deployment root; the client is given {root}/api."""
 
     def setUp(self):
         self._saved = {k: os.environ.get(k) for k in
@@ -52,52 +52,60 @@ class TestEndpointResolution(unittest.TestCase):
     def test_client_names_agent_skills(self):
         """Every platform call carries X-Atai-Client: agent_skills, so the platform
         attributes skill traffic to the skills rather than to an unknown client."""
-        import tempfile
         from unittest import mock
-        sent = []
+        with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": "https://x.test"}), \
+                mock.patch.object(tva, "_CLIENT", None), \
+                mock.patch("archetypeai._agents.SessionsApi.list", return_value={"data": []}), \
+                mock.patch("builtins.print"):
+            c = tva.client()
+        for api in (c.agents.sessions, c.agents.blueprints, c.projects, c.files.local):
+            self.assertEqual(api.auth_headers,
+                             {"Authorization": "Bearer test-key", "X-Atai-Client": "agent_skills"})
+        self.assertEqual(c.agents.sessions.api_endpoint, "https://x.test/api")
 
-        class Resp(io.BytesIO):
-            status = 200
+    def test_a_refused_key_says_so(self):
+        from unittest import mock
+        refused = tva.ApiError({"errors": [{"code": "unauthorized"}]}, status_code=401)
+        with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": "https://x.test"}), \
+                mock.patch.object(tva, "_CLIENT", None), \
+                mock.patch("archetypeai._agents.SessionsApi.list", side_effect=refused), \
+                mock.patch("builtins.print"):
+            with self.assertRaises(SystemExit) as e:
+                tva.client()
+        self.assertIn("not accepted", str(e.exception))
 
-        def urlopen(req, timeout=None):
-            sent.append(req)
-            return Resp(b'{"file_id": "f"}')
-        with tempfile.NamedTemporaryFile(suffix=".txt") as f, \
-                mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": "https://x.test"}), \
-                mock.patch.object(tva.urllib.request, "urlopen", urlopen):
-            tva.request("GET", "https://x.test/api/agents/blueprints")
-            tva.upload(f.name, "sop.txt")
-        self.assertEqual(len(sent), 2)
-        for req in sent:
-            self.assertEqual(req.get_header("Authorization"), "Bearer test-key")
-            self.assertEqual(req.get_header("X-atai-client"), "agent_skills")
-
-    def test_bare_endpoint_kept(self):
-        os.environ["ATAI_API_ENDPOINT"] = "https://platform.example.com"
-        self.assertEqual(tva.env()[1], "https://platform.example.com")
-
-    def test_version_suffix_stripped(self):
+    def test_every_form_reduces_to_the_root(self):
         # Someone pasting the /query base URL should still work; otherwise every
-        # agent path becomes /v0.5/agents/... and 404s.
-        for suffix in ("/v0.5", "/v0.4", "/v1"):
-            os.environ["ATAI_API_ENDPOINT"] = \
-                "https://platform.example.com" + suffix
-            self.assertEqual(tva.env()[1], "https://platform.example.com")
+        # agent path becomes /v0.5/api/agents/... and 404s.
+        for form in ("", "/", "/api", "/api/", "/v0.5", "/v0.4", "/v1"):
+            os.environ["ATAI_API_ENDPOINT"] = f"https://platform.example.com{form}"
+            self.assertEqual(tva.root(), "https://platform.example.com", form)
 
-    def test_trailing_slash_stripped(self):
-        os.environ["ATAI_API_ENDPOINT"] = "https://platform.example.com/"
-        self.assertEqual(tva.env()[1], "https://platform.example.com")
+    def test_quoted_dotenv_value_is_unquoted(self):
+        import tempfile
+        os.environ.pop("ATAI_API_ENDPOINT", None)
+        fd, path = tempfile.mkstemp(suffix=".env")
+        with os.fdopen(fd, "w") as f:
+            f.write('ATAI_API_ENDPOINT="https://platform.u1.archetypeai.app/api"\n')
+        try:
+            tva.load_dotenv(path)
+            self.assertEqual(os.environ["ATAI_API_ENDPOINT"],
+                             "https://platform.u1.archetypeai.app/api")
+        finally:
+            os.unlink(path)
 
     def test_missing_key_exits(self):
+        from unittest import mock
         os.environ.pop("ATAI_API_KEY")
         os.environ["ATAI_API_ENDPOINT"] = "https://platform.example.com"
-        with self.assertRaises(SystemExit):
-            tva.env()
+        with mock.patch.object(tva, "_CLIENT", None), mock.patch.object(tva, "_LOADED", True):
+            with self.assertRaises(SystemExit):
+                tva.client()
 
-    def test_env_does_not_editorialise_about_the_endpoint(self):
+    def test_root_does_not_editorialise_about_the_endpoint(self):
         # This used to print "Prod returns 404 for every /agents path" for any
         # endpoint that was not Dev or Staging. That is false — the production
-        # deployment serves /agents, and the `tva` blueprint is active there. env()
+        # deployment serves /agents, and the `tva` blueprint is active there. root()
         # resolves the endpoint and says nothing about which one it is.
         for endpoint in ("https://platform.u1.archetypeai.app",
                          "https://platform.u1.archetypeai.app/v0.5",
@@ -105,9 +113,54 @@ class TestEndpointResolution(unittest.TestCase):
             os.environ["ATAI_API_ENDPOINT"] = endpoint
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                key, resolved = tva.env()
+                resolved = tva.root()
             self.assertEqual(buf.getvalue(), "")
             self.assertEqual(resolved, "https://platform.u1.archetypeai.app")
+
+
+class TestUpload(unittest.TestCase):
+    """The client uploads a file under its own name, so it gets a link named for the upload."""
+
+    def run_upload(self, *outcomes):
+        import tempfile
+        from unittest import mock
+        seen, it = [], iter(outcomes)
+
+        def upload(path):
+            seen.append((os.path.basename(path), open(path, "rb").read()))
+            out = next(it)
+            if isinstance(out, Exception):
+                raise out
+            return {"file_id": os.path.basename(path), **out}
+        fake = type("C", (), {})()
+        fake.files = type("F", (), {})()
+        fake.files.local = type("L", (), {"upload": staticmethod(upload)})()
+        with tempfile.NamedTemporaryFile(suffix=".txt") as f, \
+                mock.patch.object(tva, "client", lambda: fake), \
+                mock.patch.object(tva.time, "sleep"), mock.patch("builtins.print"):
+            f.write(b"step one\n")
+            f.flush()
+            try:
+                return tva.upload(f.name, "clip-sop-20261209T000000Z-ab12.txt"), seen
+            except SystemExit as e:
+                return e, seen
+
+    def test_uploads_under_the_unique_name(self):
+        file_id, seen = self.run_upload({})
+        self.assertEqual(file_id, "clip-sop-20261209T000000Z-ab12.txt")
+        self.assertEqual(seen, [("clip-sop-20261209T000000Z-ab12.txt", b"step one\n")])
+
+    def test_sends_it_again_after_no_answer_but_not_after_a_refusal(self):
+        from archetypeai import ApiConnectionError
+        file_id, seen = self.run_upload(ApiConnectionError("reset"), {})
+        self.assertEqual((file_id, len(seen)), ("clip-sop-20261209T000000Z-ab12.txt", 2))
+        err, seen = self.run_upload(tva.ApiError({"errors": [{"code": "unsupported"}]}, status_code=415))
+        self.assertIsInstance(err, SystemExit)
+        self.assertEqual(len(seen), 1)
+
+    def test_an_upload_reported_invalid_stops(self):
+        err, _ = self.run_upload({"is_valid": False})
+        self.assertIsInstance(err, SystemExit)
 
 
 class TestSinkPreflight(unittest.TestCase):
@@ -410,17 +463,24 @@ class FakePlatform:
         self.objs[obj["id"]] = obj
         return obj
 
-    def request(self, method, url, body=None, raw=False, allow_status=False, timeout=120, retries=4,
-                idempotent=None):
-        path, _, query = url.split("/api", 1)[1].partition("?")
+    def call(self, method, path, body=None, query=""):
+        """What the client sends, as (method, path, body); a refusal raises like the client."""
         self.calls.append((method, path, body))
         out, code = self.route(method, path, body, query)
-        return (code, out) if allow_status else out
+        if code >= 300:
+            raise tva.ApiError({"errors": [{"code": "not_found" if code == 404 else "refused"}]},
+                               status_code=code)
+        return out if isinstance(out, dict) else {}
 
     def route(self, method, path, body, query=""):
         parts = path.strip("/").split("/")
         if path == "/projects":
             return ({"data": []} if method == "GET" else self.new("prj")), 200
+        if parts[0] == "projects":
+            obj = self.objs.get(parts[1])
+            if method == "DELETE" and obj:
+                del self.objs[parts[1]]
+            return (obj, 200) if obj else ("not found", 404)
         if path.startswith("/agents/blueprints") and path.endswith("/copy"):
             return self.new("blp"), 201
         if path == "/agents/blueprints":
@@ -474,6 +534,64 @@ class FakePlatform:
         return [p for m, p, _ in self.calls if m == "POST"]
 
 
+class FakeClient:
+    """The client's calls, each turned into the HTTP request it sends to a FakePlatform."""
+
+    def __init__(self, fake, download):
+        self.projects = _Resource(fake, "/projects")
+        self.agents = type("Agents", (), {})()
+        for name in ("blueprints", "packages", "deployments", "sessions"):
+            setattr(self.agents, name, _Resource(fake, f"/agents/{name}"))
+        self.files = type("Files", (), {})()
+        self.files.local = type("Local", (), {"requests_download": staticmethod(download)})()
+
+
+class _Resource:
+    def __init__(self, fake, path):
+        self.fake, self.path = fake, path
+
+    def get(self, obj_id):
+        return self.fake.call("GET", f"{self.path}/{obj_id}")
+
+    def delete(self, obj_id):
+        return self.fake.call("DELETE", f"{self.path}/{obj_id}")
+
+    def list(self, limit=None, after=None, **filters):
+        q = "&".join(f"{k}={v}" for k, v in filters.items() if v is not None)
+        return self.fake.call("GET", self.path, query=q)
+
+    def create(self, first, description="", name=None, kind=None, source=None):
+        if self.path == "/projects":
+            body = {"name": first, "description": description}
+        elif self.path.endswith("packages"):
+            body = {"blueprint_ids": [first], "target": {"kind": "platform"}, "name": name}
+        elif self.path.endswith("deployments"):
+            body = {"package_id": first, "kind": kind}
+        else:
+            body = {"deployment_id": first}
+            if source is not None:
+                body["connectors"] = {"source": source}
+        return self.fake.call("POST", self.path, body)
+
+    def copy(self, reference, **body):
+        return self.fake.call("POST", f"{self.path}/{reference}/copy", body)
+
+    def cancel(self, obj_id):
+        return self.fake.call("POST", f"{self.path}/{obj_id}/cancel", {})
+
+    def stop(self, obj_id):
+        return self.fake.call("POST", f"{self.path}/{obj_id}/stop", {})
+
+    def query(self, session_id, body):
+        return self.fake.call("POST", f"{self.path}/{session_id}/query", body)
+
+    def get_events(self, session_id, limit=None):
+        return self.fake.call("GET", f"{self.path}/{session_id}/events")
+
+    def get_results(self, session_id):
+        return self.fake.call("GET", f"{self.path}/{session_id}/results")
+
+
 class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
     """The whole batch path and the serving path, offline."""
 
@@ -491,8 +609,7 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
         os.environ["ATAI_API_KEY"] = "test-key"
         os.environ["ATAI_API_ENDPOINT"] = "https://platform.example.com/api"
         self.patches = [mock.patch.object(tva.time, "sleep"),
-                        mock.patch.object(tva, "upload", side_effect=lambda path, name: name),
-                        mock.patch.object(tva.urllib.request, "urlopen", side_effect=self.download)]
+                        mock.patch.object(tva, "upload", side_effect=lambda path, name: name)]
         for p in self.patches:
             p.start()
         self.downloaded = []
@@ -507,9 +624,9 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
             if v is not None:
                 os.environ[k] = v
 
-    def download(self, req, timeout=None):
-        self.downloaded.append(req.full_url)
-        return _Resp(self.OUTPUT)
+    def download(self, url):
+        self.downloaded.append(url)
+        return type("R", (), {"status_code": 200, "content": self.OUTPUT})()
 
     def run_main(self, fake, *argv):
         import sys as _sys
@@ -518,7 +635,8 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
         _sys.argv = ["run_tva_agent.py", *argv]
         buf = io.StringIO()
         try:
-            with mock.patch.object(tva, "request", side_effect=fake.request), \
+            client = FakeClient(fake, self.download)
+            with mock.patch.object(tva, "client", lambda: client), \
                     contextlib.redirect_stdout(buf):
                 tva.main()
         finally:
@@ -560,6 +678,16 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
         self.assertEqual(len(state["sessions"]), 2)
         self.assertEqual(set(state["settings"]["tva-f64-s224-t5760"]),
                          {"source", "values", "blueprint", "package", "batch"})
+
+    def test_a_deleted_project_is_made_again(self):
+        """The state file still names a project deleted since: find or make another, not a 404."""
+        fake = FakePlatform(results=self.RESULT)
+        self.run_main(fake, "--video", self.video, "--sop", SOP)
+        old = json.load(open(tva.STATE_PATH))["https://platform.example.com"]["project"]
+        fake.objs.pop(old)
+        self.run_main(fake, "--video", self.video, "--sop", SOP)
+        self.assertEqual(fake.posts().count("/projects"), 2)
+        self.assertNotEqual(json.load(open(tva.STATE_PATH))["https://platform.example.com"]["project"], old)
 
     def test_empty_results_exit_nonzero_though_the_session_completed(self):
         type(self).OUTPUT, saved = b'{"id": "clip", "results": []}\n', type(self).OUTPUT
@@ -614,23 +742,17 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
         self.assertEqual(doc["results"], [{"step": 0, "status": "PASSED"}])
 
 
-class _Resp(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
 class TestHelpers(unittest.TestCase):
     def test_result_ref_is_a_root_path(self):
+        from unittest import mock
         root = "https://platform.example.com"
-        self.assertEqual(tva.result_url("/api/files/fil_1/content", root),
-                         root + "/api/files/fil_1/content")
-        self.assertEqual(tva.result_url("/files/download/x.json", root),
-                         root + "/api/files/download/x.json")
-        self.assertEqual(tva.result_url("https://s3.example.com/x?sig=1", root),
-                         "https://s3.example.com/x?sig=1")
+        with mock.patch.dict(os.environ, {"ATAI_API_ENDPOINT": root + "/api"}):
+            self.assertEqual(tva.result_url("/api/files/fil_1/content"),
+                             root + "/api/files/fil_1/content")
+            self.assertEqual(tva.result_url("/files/download/x.json"),
+                             root + "/api/files/download/x.json")
+            self.assertEqual(tva.result_url("https://s3.example.com/x?sig=1"),
+                             "https://s3.example.com/x?sig=1")
 
     def test_event_times_are_printed_in_local_time(self):
         import datetime
@@ -648,14 +770,16 @@ class TestHelpers(unittest.TestCase):
         self.assertGreaterEqual(tva.DEFAULT_MAX_NEW_TOKENS, 4096)
 
     def test_no_bundles_instances_or_logs(self):
-        for gone in ("/bundles", "/instances", "/logs\"", "get_logs", "archetypeai import"):
+        for gone in ("/bundles", "/instances", "/logs\"", "get_logs", "atai_core"):
             self.assertNotIn(gone, RUNNER_SRC)
 
-    def test_runner_is_stdlib_only(self):
-        third_party = ("archetypeai", "requests", "numpy", "pandas", "httpx", "aiohttp",
-                       "sklearn", "torch")
-        for mod in third_party:
+    def test_runner_needs_only_the_client(self):
+        """The official client and requests (one of its own dependencies), nothing else."""
+        self.assertIn("from archetypeai import", RUNNER_SRC)
+        for mod in ("numpy", "pandas", "httpx", "aiohttp", "sklearn", "torch", "urllib"):
             self.assertNotIn(f"import {mod}", RUNNER_SRC)
+        with open(os.path.join(REFS, "requirements.txt")) as fh:
+            self.assertEqual([l.split(">=")[0] for l in fh.read().split()], ["archetypeai"])
 
 
 class TestWaitsForCompleteOutput(unittest.TestCase):
