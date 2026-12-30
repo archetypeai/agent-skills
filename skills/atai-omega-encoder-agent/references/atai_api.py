@@ -202,7 +202,7 @@ def deployment_ready(deployment_id: str, timeout_s: int = 600) -> dict:
 
 def open_session(deployment_id: str, file_ids: list[str] | None = None, values: dict | None = None) -> dict:
     """A batch session over `file_ids` (one output per input), or a serving session when there
-    are none. `values` (window_size, step_size) apply to a serving session alone; the client's
+    are none. `values` (window_size, step_size) are for a serving session here; the client's
     `sessions.create` has no argument for them, so that body is posted as it is."""
     sessions = agents().sessions
     if values is not None:

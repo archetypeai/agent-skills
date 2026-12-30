@@ -35,8 +35,8 @@ start (production, 2026-11-12) and then answered a 173 s video in 27.3 s.
 
 SEVEN THINGS THAT WILL BITE YOU
 
-  1. Set the values on the copy. A package, a deployment and a batch session take
-     none (a session given `values` is a 422), and a plain copy runs at the
+  1. Set the values on the copy. A package and a deployment take none (a session
+     takes them for itself alone), and a plain copy runs at the
      blueprint's defaults: max_new_tokens 8192 and an instruction that caps the
      manual at "10 steps or less". This script always sets all three.
   2. A copy refuses an undeclared value (400) but accepts a declared one that no

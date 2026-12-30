@@ -389,9 +389,10 @@ create it (`POST {endpoint}/projects {"name": …, "description": …}`). A copy
 blueprint lands in the project you name, and its package, deployments and sessions take
 their project from it.
 
-**The values go on the copy.** A package, a deployment and a batch session take **no
-values** (a session given `values` answers `422`), so the copy is the one place left to
-set `max_frames`, `max_new_tokens` and the instruction. Make **one copy per setting**,
+**The values go on the copy.** A package and a deployment take **no
+values**. A session accepts `values` for itself alone (since December 2026; it used to be a
+`422`), but the copy records the setting for every run, so set `max_frames`,
+`max_new_tokens` and the instruction there. Make **one copy per setting**,
 under a key that names it, and reuse it for every later run at that setting:
 
 ```json
@@ -585,7 +586,7 @@ POST   {endpoint}/agents/deployments/{id}/stop,    DELETE {endpoint}/agents/depl
 ```
 
 The package is the same one batch uses, built from the same copy (Step 3), so
-`max_frames` and `max_new_tokens` come from the copy; the session takes no values. No
+`max_frames` and `max_new_tokens` come from the copy; send the session no values. No
 upload and no connectors: the video travels inline in the request, and `query` carries
 the prompt for that one request — as it did with bundles — which is how each chunk gets
 its own (see [chunking](#longer-videos-chunk-them)). The rows are batch's rows, but under
@@ -625,7 +626,7 @@ once, the query **8.5–27.3 s**. Earlier, with serving bundles, thirteen videos
 | Symptom | Cause |
 |---|---|
 | `404` on `/agents/bundles` or `/agents/instances` | Bundles and instances are gone on that deployment: use the lifecycle |
-| `422` opening a session | It was given `values`. Values go on the copy (Step 3) |
+| `422 invalid_session_values` opening a session | Its `values` name a key the blueprint does not declare |
 | `400` on the copy | A value the blueprint does not declare |
 | `409` on the copy | The key is already in use in the project: look it up and reuse it |
 | A custom `prompt` has no effect | It is declared but not wired on that blueprint: accepted, ignored. Preflight it |
