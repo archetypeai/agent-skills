@@ -42,6 +42,7 @@ This takes **one stateless call**: no session, project, upload or blueprint.
 ```
 POST {API_BASE}/inference/signals/embeddings
 Authorization: Bearer <ATAI_API_KEY>
+X-Atai-Client: agent_skills
 Content-Type: application/json
 
 {"model": "newton-omegarf:1.0-large", "inputs": [{"events": [ <1 to 32 events> ]}], "readout": "mean"}
@@ -192,6 +193,48 @@ Reading it:
 - **A cache must be keyed by what was sent.** A changed event, readout or model must not reuse old vectors (`embed_all` fingerprints the body). After an interrupted `force` run, resume *without* force.
 - **Scoring on a random split of events leaks.** Neighbouring events of one capture share its conditions. Split by capture and time, and cross-validate in blocks.
 - **Don't skip the references.** A classifier on OmegaRF that scores 98% means little if signal level alone scores 83%, as for "is a drone there" on DroneRF.
+
+## In Python, or in another language
+
+**Python:** use the official client, as [`omegarf_api.py`](references/omegarf_api.py) does (above). Without that file, the call is:
+
+```python
+import json
+from archetypeai import ArchetypeAI
+
+client = ArchetypeAI(ATAI_API_KEY, api_endpoint=API_BASE, client="agent_skills")
+out = client.requests_post(
+    f"{API_BASE}/inference/signals/embeddings",
+    data_payload=json.dumps({"model": "newton-omegarf:1.0-large", "inputs": [{"events": events}]}),
+    additional_headers={"Content-Type": "application/json"}, idempotent=True)
+vectors = [d["embedding"] for d in sorted(out["data"], key=lambda d: d["index"])]
+```
+
+**Any other language:** there is no official client. Send the HTTP call in this file, with the three headers. In JavaScript, on a server:
+
+```js
+// iq: Float32Array of interleaved I, Q samples (little-endian, as on x86 and ARM)
+const event = {
+  type: 'array', dtype: 'cf32_le', shape: [iq.length / 2],
+  data: Buffer.from(iq.buffer, iq.byteOffset, iq.byteLength).toString('base64'),
+  axes: [{ kind: 'TIME', unit: 's', scale: 1 / sampleRateHz }],
+  labels: { fc_hz: centerHz, bw_hz: sampleRateHz },
+};
+const res = await fetch(`${API_BASE}/inference/signals/embeddings`, {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${ATAI_API_KEY}`,
+    'X-Atai-Client': 'agent_skills',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({ model: 'newton-omegarf:1.0-large', inputs: [{ events: [event] }] }),
+});
+if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+const { data } = await res.json();
+const vectors = data.sort((a, b) => a.index - b.index).map((d) => d.embedding);
+```
+
+**Never guess client method names from these HTTP examples, and never guess HTTP bodies from the client.** [`tests/test_http_contract.py`](tests/test_http_contract.py) sends the call in this file as plain HTTP and checks what comes back.
 
 ## Local Setup
 
