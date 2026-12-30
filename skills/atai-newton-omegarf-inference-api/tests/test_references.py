@@ -49,9 +49,9 @@ class FakeRoute:
         self.calls.append((api_endpoint, body, idempotent))
         if self.fail_at is not None and len(self.calls) == self.fail_at:
             raise self.error
-        first = body["events"][0]["labels"]["fc_hz"]          # tests put each event's number in fc_hz
+        first = body["inputs"][0]["events"][0]["labels"]["fc_hz"]          # tests put each event's number in fc_hz
         data = [{"object": "embedding", "index": i, "event": i,
-                 "embedding": [float(e["labels"]["fc_hz"])] * api.DIM} for i, e in enumerate(body["events"])]
+                 "embedding": [float(e["labels"]["fc_hz"])] * api.DIM} for i, e in enumerate(body["inputs"][0]["events"])]
         if self.shuffle:
             data = data[::-1]
         return {"object": "list", "model": body["model"], "dim": api.DIM, "readout": "mean", "data": data,
@@ -155,7 +155,7 @@ def test_embed_all_batches_caches_and_reuses(client, tmp_path):
     route = FakeRoute()
     with mock.patch.object(client, "requests_post", route):
         v = api.embed_all(client, events(40), cache, batch=16, log=lambda m: None)
-        assert [len(b["events"]) for _, b, _ in route.calls] == [16, 16, 8]
+        assert [len(b["inputs"][0]["events"]) for _, b, _ in route.calls] == [16, 16, 8]
         assert list(v[:, 0]) == list(range(1, 41))
         again = api.embed_all(client, events(40), cache, log=lambda m: None)
     assert len(route.calls) == 3 and np.array_equal(v, again)
@@ -175,7 +175,7 @@ def test_embed_all_resumes_after_a_stop(client, tmp_path):
     route = FakeRoute()
     with mock.patch.object(client, "requests_post", route):
         v = api.embed_all(client, events(40), cache, batch=16, log=lambda m: None)
-    assert [len(b["events"]) for _, b, _ in route.calls] == [16, 8]       # picks up at 16
+    assert [len(b["inputs"][0]["events"]) for _, b, _ in route.calls] == [16, 8]       # picks up at 16
     assert list(v[:, 0]) == list(range(1, 41))
 
 
@@ -187,7 +187,7 @@ def test_embed_all_force_discards_partial(client, tmp_path):
     route = FakeRoute()
     with mock.patch.object(client, "requests_post", route):
         api.embed_all(client, events(40), cache, batch=16, force=True, log=lambda m: None)
-    assert [len(b["events"]) for _, b, _ in route.calls] == [16, 16, 8]
+    assert [len(b["inputs"][0]["events"]) for _, b, _ in route.calls] == [16, 16, 8]
 
 
 def test_embed_all_stops_on_refusal(client, tmp_path):
