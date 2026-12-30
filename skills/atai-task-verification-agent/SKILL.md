@@ -38,8 +38,10 @@ description: >
 > 2026-11-12, 3 of 12 clips changed verdicts in each mode, and reasons and frame ranges moved
 > on others. A copy made on 2026-11-12 now answers exactly as one made on 2026-12-09: a copy
 > does not freeze its answers. On **2026-12-28** the worked example's batch sweep returned
-> the same verdicts again (27/36); serving was not rerun, because no deployment could get a
-> GPU that morning. The worked example is
+> the same verdicts again (27/36). All of that is at `size` 224, the blueprint's default. On
+> **2026-12-30**, at **`size` 448**, batch scored **34/36**, so this skill now sends 448.
+> Serving at 448 is not measured: production has had no capacity for it since 2026-12-28.
+> The worked example is
 > [task-verification-agent-example](https://github.com/archetypeai/task-verification-agent-example).
 > Unless marked as lifecycle, the older measurements here were taken with bundles.
 
@@ -126,10 +128,10 @@ from archetypeai import ArchetypeAI
 
 client = ArchetypeAI(api_key, api_endpoint="https://platform.u1.archetypeai.app/api", client="agent_skills")
 project = client.projects.create("TVA skill")["id"]
-blueprint = client.agents.blueprints.copy("tva", project, "tva-f64-s224-t5760", name="TVA tva-f64-s224-t5760",
-                                          overrides={"values": {"max_frames": 64, "size": 224,
+blueprint = client.agents.blueprints.copy("tva", project, "tva-f64-s448-t5760", name="TVA tva-f64-s448-t5760",
+                                          overrides={"values": {"max_frames": 64, "size": 448,
                                                                 "max_new_tokens": 5760}})["id"]
-package = client.agents.packages.create(blueprint, name="TVA tva-f64-s224-t5760")["id"]
+package = client.agents.packages.create(blueprint, name="TVA tva-f64-s448-t5760")["id"]
 client.agents.packages.wait_until_ready(package)
 
 # batch: one session per clip, the video AND its SOP
@@ -193,6 +195,19 @@ report success at the HTTP layer.
 
 ### 1. It verifies object PRESENCE, not performance — so `reason` is not evidence
 
+**Set `size` to 448 first.** On the 12 labelled clips (production batch, 64 frames):
+
+| | `size` 448, 2026-12-30 | `size` 224, same day |
+|---|---|---|
+| steps judged correctly | **34 of 36** | 27 of 36 |
+| omitted o-ring caught | **5 of 6** | 0 of 6 |
+| omitted wrench caught | 4 of 4 | 4 of 4 |
+| performed step rejected | **1 of 26** | 3 of 26 |
+
+That shrinks the problem below without removing it: one omitted o-ring still passed and one
+performed wrench step still failed. It is one task, so check on your own clips. **The rest of
+this section was measured at 224.**
+
 Measured over 12 clips of a 3-step assembly with deliberate omissions: **0 of 6** on an
 omitted o-ring, **3 of 3** on an omitted wrench, **1 of 1** on a prop present in no
 clip. The rule that fits all of it: the model reliably answers *"is this thing in the
@@ -214,7 +229,7 @@ itself reported. **Do not surface `reason` to a user as an audit trail, and do n
 its confidence as a signal** — a fabricated observation is word-for-word as assured as
 a real one.
 
-**Rewriting the SOP does not fix this.** Seven variants were tried — plain,
+**Rewriting the SOP did not fix this at 224.** Seven variants were tried — plain,
 attention-directed, scene-anchored, interrogative, conditional, and a faithful port of a
 prompt that reportedly scored 98% on the same clips via a direct query — and every one
 returned the identical wrong verdict or no verdict at all. Budget for human review of
@@ -457,12 +472,12 @@ POST {root}/api/projects
 {"name": "TVA skill", "description": "…"}                       → {"id": "prj_…"}   (or find yours by name)
 
 POST {root}/api/agents/blueprints/tva/copy
-{"project_id": "prj_…", "blueprint_key": "tva-f64-s224-t5760", "name": "TVA tva-f64-s224-t5760",
- "overrides": {"values": {"max_frames": 64, "size": 224, "max_new_tokens": 5760}}}
+{"project_id": "prj_…", "blueprint_key": "tva-f64-s448-t5760", "name": "TVA tva-f64-s448-t5760",
+ "overrides": {"values": {"max_frames": 64, "size": 448, "max_new_tokens": 5760}}}
 → {"id": "blp_…"}
 
 POST {root}/api/agents/packages
-{"blueprint_ids": ["blp_…"], "target": {"kind": "platform"}, "name": "TVA tva-f64-s224-t5760"}
+{"blueprint_ids": ["blp_…"], "target": {"kind": "platform"}, "name": "TVA tva-f64-s448-t5760"}
 → {"id": "pkg_…", "status": "building"}          poll GET /agents/packages/{id} until "ready"
 
 POST {root}/api/agents/deployments
@@ -486,7 +501,7 @@ POST {root}/api/agents/deployments
 |---|---|---|
 | `max_new_tokens` | **5760** | Shared with the `<think>` block. The blueprint default has moved 2048 → 8192 → 16384 → 8192 (2026-10-15), so set it explicitly to keep runs comparable. 5760 is what this runner sends; on a 21-step SOP in Aug 2026 it was the only budget that returned rows, though that no longer reproduces — see "The output budget is shared with the reasoning block". |
 | `max_frames` | 64 | Uniform across the whole video. **Must be `1..=64`** — the blueprint rejects anything else at resolution. The default was 16 before 2026-10-15 (one frame every 1.9 s on a 30 s clip). 64 is also the reader/preprocessor batch size. |
-| `size` | 224 | Each frame resized to a square, so 1080p is no better than 480p — only slower to upload. **Must be `224..=2048`.** |
+| `size` | **448** | What this runner sends; the blueprint default is 224, which missed every omitted o-ring (§1). Each frame resized to a square, so 1080p is no better than 480p — only slower to upload. **Must be `224..=2048`.** |
 | `parser_compute_stats` | false | Attaches template-conformance stats; useful when the parser returns nothing. |
 | `parser_output_frame_indices` | true | Emits `frame_start`/`frame_end`. |
 | `prompt` | **does not exist** | Not a defect to work around — absent. The SOP replaces it. |
@@ -675,7 +690,7 @@ No uploads and no connectors. The SOP travels in `query`, so one session still s
 | Serving deployment `failed`: *there was no capacity to start the deployment's agent* | The GPU worker is busy. Try later, and stop your own serving deployments when done |
 | No results after the full model load | The blueprint's sink format. Read the document first |
 | `completed` but **`results: []`** | Generation most likely ended inside the reasoning block. A session can't confirm it — there is no `/logs`. Change the budget one step and re-run |
-| **A step that was skipped came back `PASSED`** | **Expected, and not fixable from the SOP.** The part was on screen, so the action was assumed — see §1. Human-review every `PASSED` |
+| **A step that was skipped came back `PASSED`** | Check `size` is 448, not the blueprint's 224: that caught 5 of 6 such omissions where 224 caught none. It can still happen when the part is on screen — see §1. Human-review every `PASSED` |
 | **A step that was performed came back `FAILED` or `MISSING`** | Observed on the 2026-10-15 blueprint. The reason describes the clip's final frames (the tool lying idle), not the action — see §1. Human-review every verdict |
 | `S3 object not found`, inside a run that had already started | Something re-uploaded an input name while this run sat in the queue — often someone else in the same organization. Give every upload a `<UTC>-<hex>` tail |
 | Verdicts for some steps only | The SOP had a wrapped line, or the budget truncated mid-answer |
@@ -683,8 +698,8 @@ No uploads and no connectors. The SOP travels in `query`, so one session still s
 | Every step scores correct on fail clips | A scorer crediting NOT REPORTED as a correct FAIL |
 | Step 3's verdict looks like step 2's | `step` is 0-based; your SOP is 1-based |
 | `MISSING` rows crash the consumer | They carry no `timestamp_start/end` |
-| Source resolution didn't help | Every frame is resized to `size × size` (224), so 1080p carries no more detail than 480p |
-| Raising `size` returned nothing | Visual tokens grow quadratically with it, starving generation. One run at 448 had to drop to 32 frames and produced no verdicts |
+| Source resolution didn't help | Every frame is resized to `size × size` (448 here), so 1080p carries no more detail than 480p |
+| Raising `size` returned nothing | Visual tokens grow quadratically with it. 448 with 64 frames and 5760 tokens works (12 of 12 clips, 2026-12-30); larger sizes are unmeasured |
 
 ## Cleanup
 

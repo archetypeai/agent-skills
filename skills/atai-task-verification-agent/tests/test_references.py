@@ -409,8 +409,8 @@ class TestDryRun(unittest.TestCase):
     def test_values_go_on_the_copy(self):
         copy = self.blocks()["agents/blueprints/tva/copy"]
         self.assertEqual(copy["overrides"]["values"],
-                         {"max_frames": 64, "size": 224, "max_new_tokens": 5760})
-        self.assertEqual(copy["blueprint_key"], "tva-f64-s224-t5760")
+                         {"max_frames": 64, "size": 448, "max_new_tokens": 5760})
+        self.assertEqual(copy["blueprint_key"], "tva-f64-s448-t5760")
 
     def test_package_deployment_and_session_carry_no_values(self):
         b = self.blocks()
@@ -676,7 +676,7 @@ class TestLifecycleAgainstAFakePlatform(unittest.TestCase):
         self.assertEqual(fake.posts(), ["/agents/sessions"])
         state = json.load(open(tva.STATE_PATH))["https://platform.example.com"]
         self.assertEqual(len(state["sessions"]), 2)
-        self.assertEqual(set(state["settings"]["tva-f64-s224-t5760"]),
+        self.assertEqual(set(state["settings"]["tva-f64-s448-t5760"]),
                          {"source", "values", "blueprint", "package", "batch"})
 
     def test_a_deleted_project_is_made_again(self):
