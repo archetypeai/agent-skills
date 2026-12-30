@@ -29,7 +29,7 @@ max_new_tokens — the script finds or makes, in order, and records in
 tva-lifecycle.json so the next run at that setting reuses them:
 
     project     "TVA skill"            found by name, else created
-    copy        tva-f64-s224-t5760     `tva` copied into the project, the values set on it
+    copy        tva-f64-s448-t5760     `tva` copied into the project, the values set on it
     package     of that copy           its models resolved once
     deployment  batch (or serving)     of that package
 
@@ -389,7 +389,7 @@ def check_sink(doc: dict) -> str | None:
 # --------------------------------------------------------------------------
 
 def setting_key(values: dict, source: str = "tva") -> str:
-    """`tva-f64-s224-t5760`: the copy's key, named after its values.
+    """`tva-f64-s448-t5760`: the copy's key, named after its values.
 
     A copy of anything but `tva` is prefixed with the source's last six characters,
     so two sources at one setting never share a key."""
@@ -1072,8 +1072,9 @@ def main() -> None:
                          "shipped un-instantiable.")
     ap.add_argument("--max-frames", type=int, default=64,
                     help="frames uniformly sampled across the whole video (1..64)")
-    ap.add_argument("--size", type=int, default=224,
-                    help="each frame is resized to size x size (224..2048)")
+    ap.add_argument("--size", type=int, default=448,
+                    help="each frame is resized to size x size (224..2048; default: 448, "
+                         "the blueprint's own default is 224)")
     ap.add_argument("--max-new-tokens", type=int, default=DEFAULT_MAX_NEW_TOKENS,
                     help=f"output budget, SHARED with the model's <think> block "
                          f"(default {DEFAULT_MAX_NEW_TOKENS})")

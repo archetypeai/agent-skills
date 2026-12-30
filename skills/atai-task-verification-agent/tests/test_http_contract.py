@@ -77,7 +77,7 @@ def test_batch_and_serving_as_documented():
     tag = uuid.uuid4().hex[:6]
     tmp = tempfile.mkdtemp()
     sop = M.sop_text(M.load_sop(SOP))
-    values = {"max_frames": 64, "size": 224, "max_new_tokens": M.DEFAULT_MAX_NEW_TOKENS}
+    values = {"max_frames": 64, "size": 448, "max_new_tokens": M.DEFAULT_MAX_NEW_TOKENS}
     key = f"tva-http-{tag}"
     try:
         # project: POST /projects {name, description}
